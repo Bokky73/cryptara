@@ -16,7 +16,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Pinned for reproducible WASM provenance (must match CI / BUILD_PROVENANCE.md).
-soroban-sdk = "=29.0.1"
+soroban-sdk = "=30.0.0"
 
 # CI and scripts/build-soroban.sh use `stellar contract build` → wasm32v1-none.
 [profile.release]
