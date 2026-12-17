@@ -1,0 +1,68 @@
+@media print {
+  /* Hide navigation chrome and interactive controls */
+  nav,
+  header,
+  footer,
+  aside,
+  button,
+  [role="navigation"],
+  [data-print-hide],
+  .print-hide {
+    display: none !important;
+  }
+
+  /* Force high-contrast light ink colors */
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  * {
+    background: transparent !important;
+    color: #111111 !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  a {
+    color: #111111 !important;
+    text-decoration: underline !important;
+  }
+
+  /* Prevent awkward page breaks inside agent factor cards */
+  article,
+  .glass-panel,
+  [data-print-avoid-break] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Expand collapsed tables for print */
+  table,
+  details,
+  [data-collapsed] {
+    display: table !important;
+    visibility: visible !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  details > summary {
+    display: none !important;
+  }
+
+  details[open] > *,
+  details > * {
+    display: block !important;
+  }
+
+  /* Print-only header block */
+  .print-only {
+    display: block !important;
+  }
+}
+
+.print-only {
+  display: none;
+}

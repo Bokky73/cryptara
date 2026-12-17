@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Script from "next/script";
 import "@rainbow-me/rainbowkit/styles.css";
 import "./globals.css";
+import "@/styles/print.css";
 import { Web3Provider } from "@/providers/Web3Provider";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { requestLocale } from "@/i18n/server";
