@@ -28,6 +28,8 @@ type Options = {
   walletAddress?: string;
   /** Called with fresh records whenever a poll succeeds. */
   onUpdate: (records: TransactionRecord[]) => void;
+  /** Called when a transaction transitions from pending to confirmed or failed. */
+  onTransition?: (record: TransactionRecord) => void;
   /** Maximum number of consecutive fetch failures before the hook gives up. */
   maxErrors?: number;
 };
@@ -50,7 +52,7 @@ type PollerState = {
  * the parent can call to trigger an immediate re-fetch (e.g. after a new
  * transaction is submitted).
  */
-export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: Options): PollerState & {
+export function usePendingTxPoller({ walletAddress, onUpdate, onTransition, maxErrors = 5 }: Options): PollerState & {
   invalidate: () => void;
 } {
   const [state, setState] = useState<PollerState>({ fetching: false, error: null });
@@ -62,11 +64,18 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
   const allTerminalRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onUpdateRef = useRef(onUpdate);
+  const onTransitionRef = useRef(onTransition);
   const walletRef = useRef(walletAddress);
+  // Tracks the last observed lifecycle status per transaction id so we can
+  // detect pending → confirmed/failed transitions across polls.
+  const statusMapRef = useRef<Map<string, TransactionRecord["lifecycleStatus"]>>(new Map());
 
   // Keep refs in sync with props on each render.
   useEffect(() => {
     onUpdateRef.current = onUpdate;
+  });
+  useEffect(() => {
+    onTransitionRef.current = onTransition;
   });
   useEffect(() => {
     walletRef.current = walletAddress;
@@ -90,6 +99,22 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const records: TransactionRecord[] = await res.json();
+
+      // Detect pending → confirmed/failed transitions before notifying.
+      const prevStatuses = statusMapRef.current;
+      const nextStatuses = new Map<string, TransactionRecord["lifecycleStatus"]>();
+      for (const record of records) {
+        nextStatuses.set(record.id, record.lifecycleStatus);
+        const prev = prevStatuses.get(record.id);
+        if (
+          prev === "pending" &&
+          (record.lifecycleStatus === "confirmed" || record.lifecycleStatus === "failed")
+        ) {
+          onTransitionRef.current?.(record);
+        }
+      }
+      statusMapRef.current = nextStatuses;
+
       onUpdateRef.current(records);
 
       errorCountRef.current = 0;
