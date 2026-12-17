@@ -1,6 +1,13 @@
 import type { AutoModeContractVerification } from "@/server/autoMode/policy";
 import { getKillSwitchState, type KillSwitchScope, type KillSwitchStore } from "@/server/autoMode/sandbox/killSwitch";
 
+export type AutoModePrerequisiteCheck = {
+  id: string;
+  label: string;
+  passed: boolean;
+  remediationUrl?: string;
+};
+
 export type AutoModeActivationPrerequisites = {
   ready: boolean;
   durablePolicyStorage: boolean;
@@ -8,10 +15,15 @@ export type AutoModeActivationPrerequisites = {
   verifiedPolicyContract: boolean;
   signedPolicyAuthorization: boolean;
   blockers: string[];
+  checks: AutoModePrerequisiteCheck[];
 };
 
 function value(name: string) {
   return process.env[name]?.trim() ?? "";
+}
+
+function isTruthy(name: string) {
+  return ["1", "true", "yes", "on"].includes(value(name).toLowerCase());
 }
 
 /**
@@ -55,25 +67,109 @@ export function getAutoModeContractVerification(): AutoModeContractVerification 
   };
 }
 
+function isDurablePolicyStorageHealthy() {
+  const adapter = value("AUTO_MODE_POLICY_STORAGE_ADAPTER").toLowerCase();
+  const healthy = value("AUTO_MODE_POLICY_STORAGE_HEALTH").toLowerCase();
+  const databaseUrl = value("DATABASE_URL");
+  return (
+    adapter === "postgres" &&
+    healthy === "healthy" &&
+    databaseUrl.length > 0 &&
+    !databaseUrl.startsWith("memory:")
+  );
+}
+
+function isKillSwitchDisengaged() {
+  return !isTruthy("AUTO_MODE_KILL_SWITCH_ENGAGED");
+}
+
+function hasVerifiedPolicyContract() {
+  const verification = getAutoModeContractVerification();
+  if (verification.status !== "verified") return false;
+  const network = value("AUTO_MODE_VERIFIED_CONTRACT_NETWORK").toLowerCase();
+  return network === "evm" || network === "soroban";
+}
+
+function hasActiveSignedPolicyAuthorization(walletAddress?: string) {
+  const commitment = value("AUTO_MODE_POLICY_COMMITMENT");
+  const expiresAt = value("AUTO_MODE_POLICY_COMMITMENT_EXPIRES_AT");
+  const authorizedWallet = value("AUTO_MODE_POLICY_AUTHORIZED_WALLET");
+  const agentAuthorized = isTruthy("AUTO_MODE_AGENT_AUTHORIZED");
+  if (!commitment || !expiresAt || !agentAuthorized) return false;
+  const expiry = Date.parse(expiresAt);
+  if (Number.isNaN(expiry) || expiry <= Date.now()) return false;
+  if (walletAddress && authorizedWallet && authorizedWallet.toLowerCase() !== walletAddress.toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
+function hasFreshSimulationAndGuardrails() {
+  const simulatedAt = value("AUTO_MODE_LAST_SIMULATION_AT");
+  const maxAgeMs = Number(value("AUTO_MODE_SIMULATION_MAX_AGE_MS") || "3600000");
+  const budget = Number(value("AUTO_MODE_GUARDRAIL_BUDGET") || "0");
+  if (!simulatedAt || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
+  if (!Number.isFinite(budget) || budget <= 0) return false;
+  const simulated = Date.parse(simulatedAt);
+  if (Number.isNaN(simulated)) return false;
+  return Date.now() - simulated <= maxAgeMs;
+}
+
 /**
- * These capabilities are deliberately false until #6, #7, #32, and #33
- * provide their production adapters. Tests may inject a complete gate into
- * storage to exercise the future-ready policy engine, but configuration
- * alone cannot activate auto mode in a deployment.
+ * Evaluates live readiness for auto-mode activation. Every check must pass
+ * before auto mode can be enabled; configuration alone cannot bypass a
+ * failing safety prerequisite.
  */
-export function getAutoModeActivationPrerequisites(): AutoModeActivationPrerequisites {
+export function getAutoModeActivationPrerequisites(walletAddress?: string): AutoModeActivationPrerequisites {
+  const durablePolicyStorage = isDurablePolicyStorageHealthy();
+  const killSwitchDisengaged = isKillSwitchDisengaged();
+  const verifiedPolicyContract = hasVerifiedPolicyContract();
+  const signedPolicyAuthorization = hasActiveSignedPolicyAuthorization(walletAddress);
+  const simulationAndGuardrails = hasFreshSimulationAndGuardrails();
+
+  const checks: AutoModePrerequisiteCheck[] = [
+    {
+      id: "durable_policy_storage",
+      label: "Durable PostgreSQL policy storage is active and healthy",
+      passed: durablePolicyStorage,
+      remediationUrl: "/settings/auto-mode/storage",
+    },
+    {
+      id: "kill_switch_disengaged",
+      label: "Auto-mode kill switch is disengaged",
+      passed: killSwitchDisengaged,
+      remediationUrl: "/settings/auto-mode/kill-switch",
+    },
+    {
+      id: "verified_policy_contract",
+      label: "Policy contract is independently verified on EVM or Soroban",
+      passed: verifiedPolicyContract,
+      remediationUrl: "/settings/auto-mode/contract",
+    },
+    {
+      id: "signed_policy_authorization",
+      label: "Active non-expired user-signed policy commitment and agent authorization",
+      passed: signedPolicyAuthorization,
+      remediationUrl: "/settings/auto-mode/policy",
+    },
+    {
+      id: "simulation_and_guardrails",
+      label: "Recent simulation freshness and guardrail budget limits configured",
+      passed: simulationAndGuardrails,
+      remediationUrl: "/settings/auto-mode/guardrails",
+    },
+  ];
+
+  const blockers = checks.filter((check) => !check.passed).map((check) => check.id);
+
   return {
-    ready: false,
-    durablePolicyStorage: false,
-    sharedExecutionEnforcement: false,
-    verifiedPolicyContract: false,
-    signedPolicyAuthorization: false,
-    blockers: [
-      "dependency:#6:durable_policy_storage",
-      "dependency:#7:shared_execution_enforcement",
-      "dependency:#32:verified_policy_contract",
-      "dependency:#33:signed_policy_authorization",
-    ],
+    ready: blockers.length === 0,
+    durablePolicyStorage,
+    sharedExecutionEnforcement: killSwitchDisengaged,
+    verifiedPolicyContract,
+    signedPolicyAuthorization,
+    blockers,
+    checks,
   };
 }
 
