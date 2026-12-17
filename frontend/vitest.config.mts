@@ -10,5 +10,15 @@ export default defineConfig({
     environment: "jsdom",
     restoreMocks: true,
     setupFiles: ["./vitest.setup.ts"],
+    include: [
+      "src/**/*.{test,spec}.{ts,tsx,js,jsx}",
+      "tests/**/*.{test,spec}.{ts,tsx,js,jsx}",
+    ],
+    exclude: [
+      "node_modules",
+      "dist",
+      ".next",
+      "tests/e2e/**",
+    ],
   },
 });
