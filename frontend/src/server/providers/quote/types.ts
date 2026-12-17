@@ -151,6 +151,8 @@ export type QuoteResult = {
   evmTo?: string;
   /** Native value to send (wei). */
   evmValue?: string;
+  /** Spender address that requires ERC-20 token allowance for the swap. */
+  evmAllowanceTarget?: string;
 
   // ── Expiry ─────────────────────────────────────────────────────────
   /** ISO-8601 timestamp when this quote should be considered stale. */

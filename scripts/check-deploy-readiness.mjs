@@ -273,6 +273,16 @@ function checkProductionEnvironment() {
     productionFailure ? fail(message) : warn(message);
   }
 
+  const settlementSecret =
+    process.env.X402_SETTLEMENT_SECRET ??
+    process.env.X402_INTERNAL_HMAC_SECRET ??
+    "";
+  if (Buffer.byteLength(settlementSecret, "utf8") < 32) {
+    const message = "production deploy requires X402_SETTLEMENT_SECRET with at least 32 bytes of entropy";
+
+    productionFailure ? fail(message) : warn(message);
+  }
+
   if (process.env.NEXT_PUBLIC_APP_URL?.includes("localhost")) {
     const message = "production deploy NEXT_PUBLIC_APP_URL must not point to localhost";
 
