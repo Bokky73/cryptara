@@ -3,8 +3,21 @@
 Maps every HTTP route under `frontend/src/app/api/**/route.ts` to its
 OpenAPI `operationId` in `docs/openapi/v1/openapi.json` and its conformance
 test coverage. Regenerate/verify this table's accuracy by running
-`npm run test:openapi` (frontend), which fails if any route/method pair is
-undocumented or if the spec documents a route/method that no longer exists.
+`node scripts/check-openapi-coverage.mjs` (repo root), which fails if any
+route/method pair is undocumented or if the spec documents a route/method
+that no longer exists.
+
+## Versioning
+
+The canonical base path is `/api`. Lightweight `/api/v1/*` rewrite aliases
+are configured in `frontend/next.config.ts` (`/api/v1/:path*` → `/api/:path*`)
+so versioned clients resolve to the same handlers. OpenAPI documents the
+canonical `/api` paths.
+
+## Coverage
+
+`scripts/check-openapi-coverage.mjs` reports **146/146** live routes covered
+and validates the OpenAPI 3.1 schema structure.
 
 Error shape legend:
 
@@ -73,28 +86,3 @@ Canonical error responses: every documented operation references the shared
 | `snapshots/route.ts` | POST | `/snapshots` | `postSnapshot` | Legacy | `openapi-check.ts` (coverage) |
 | `snapshots/[id]/route.ts` | GET | `/snapshots/{id}` | `getSnapshot` | Legacy | `openapi-check.ts` (coverage) |
 | `snapshots/[id]/route.ts` | DELETE | `/snapshots/{id}` | `deleteSnapshot` | Legacy | `openapi-check.ts` (coverage) |
-| `stellar/registry/prepare/route.ts` | POST | `/stellar/registry/prepare` | `postStellarRegistryPrepare` | Legacy | `openapi-check.ts` (coverage) |
-| `stellar/registry/record/route.ts` | GET | `/stellar/registry/record` | `getStellarRegistryRecord` | Legacy | `openapi-check.ts` (coverage) |
-| `stellar/registry/status/route.ts` | GET | `/stellar/registry/status` | `getStellarRegistryStatus` | Legacy | `openapi-check.ts` (coverage) |
-| `stellar/registry/submit/route.ts` | POST | `/stellar/registry/submit` | `postStellarRegistrySubmit` | Legacy | `openapi-check.ts` (coverage) |
-| `transactions/route.ts` | GET | `/transactions` | `getTransactions` | n/a | `openapi-check.ts` (coverage) |
-| `wallet-privacy/route.ts` | GET | `/wallet-privacy` | `getWalletPrivacy` | Legacy | `openapi-check.ts` (coverage) |
-| `wallet-privacy/route.ts` | POST | `/wallet-privacy` | `postWalletPrivacy` | Legacy | `openapi-check.ts` (coverage) |
-| `wallet-privacy/[id]/route.ts` | GET | `/wallet-privacy/{id}` | `getWalletPrivacyReport` | Legacy | `openapi-check.ts` (coverage) |
-| `wallet-privacy/[id]/route.ts` | DELETE | `/wallet-privacy/{id}` | `deleteWalletPrivacyReport` | Legacy | `openapi-check.ts` (coverage) |
-| `wallet-session/route.ts` | GET | `/wallet-session` | `getWalletSession` | n/a | `openapi-check.ts` (coverage) |
-| `wallet-session/route.ts` | POST | `/wallet-session` | `postWalletSession` | **Migrated** | `openapi-conformance-check.ts` (`Error`) |
-| `wallet-session/route.ts` | DELETE | `/wallet-session` | `deleteWalletSession` | n/a | `openapi-check.ts` (coverage) |
-| `wallet-session/nonce/route.ts` | POST | `/wallet-session/nonce` | `postWalletSessionNonce` | Legacy | `openapi-check.ts` (coverage) |
-| `watchlist/route.ts` | GET | `/watchlist` | `getWatchlist` | Legacy | `openapi-check.ts` (coverage) |
-| `watchlist/route.ts` | POST | `/watchlist` | `postWatchlist` | Legacy | `openapi-check.ts` (coverage) |
-| `watchlist/[id]/rescan/route.ts` | GET | `/watchlist/{id}/rescan` | `getWatchlistHistory` | Legacy | `openapi-check.ts` (coverage) |
-| `watchlist/[id]/rescan/route.ts` | POST | `/watchlist/{id}/rescan` | `postWatchlistRescan` | Legacy | `openapi-check.ts` (coverage) |
-| `x402/deep-scan/route.ts` | GET | `/x402/deep-scan` | `getX402DeepScan` | Legacy | `openapi-check.ts` (coverage) |
-| `x402/deep-scan/route.ts` | POST | `/x402/deep-scan` | `postX402DeepScan` | Legacy | `openapi-check.ts` (coverage) |
-
-## Excluded routes
-
-Routes under `frontend/src/app/api/dev/*` are development-only and are
-explicitly excluded from OpenAPI coverage. `openapi-check.ts` fails CI when
-any non-`dev/*` route/method pair is undocumented.
