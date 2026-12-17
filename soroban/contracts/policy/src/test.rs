@@ -224,7 +224,7 @@ fn revoked_policy_blocks_intent() {
     let user = Address::generate(&_env);
 
     let decision = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
-    client.revoke_policy(&decision);
+    client.revoke_policy(&user, &decision);
 
     let token = Address::generate(&_env);
     client.allow_asset(&token);
@@ -246,10 +246,38 @@ fn user_can_revoke_own_policy() {
 
     let decision = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
 
-    client.revoke_policy(&decision);
+    client.revoke_policy(&user, &decision);
 
     let stored = client.get_policy_decision(&decision).unwrap();
     assert!(stored.revoked);
+}
+
+#[test]
+fn revoke_policy_authorizes_owner_emergency_agent_and_rejects_outsider() {
+    let (env, client, owner, emergency, agent, _contract_id) = setup();
+    let user = Address::generate(&env);
+    let outsider = Address::generate(&env);
+
+    // Owner can revoke a user's policy.
+    let d_owner = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
+    client.revoke_policy(&owner, &d_owner);
+    assert!(client.get_policy_decision(&d_owner).unwrap().revoked);
+
+    // Emergency admin can revoke a user's policy.
+    let d_emergency = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
+    client.revoke_policy(&emergency, &d_emergency);
+    assert!(client.get_policy_decision(&d_emergency).unwrap().revoked);
+
+    // Active agent can revoke a user's policy.
+    let d_agent = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
+    client.revoke_policy(&agent, &d_agent);
+    assert!(client.get_policy_decision(&d_agent).unwrap().revoked);
+
+    // Unrelated outsider is rejected with PolicyError::Unauthorized.
+    let d_outsider = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
+    let err = client.try_revoke_policy(&outsider, &d_outsider);
+    assert_eq!(err, Err(Ok(PolicyError::Unauthorized)));
+    assert!(!client.get_policy_decision(&d_outsider).unwrap().revoked);
 }
 
 #[test]
@@ -260,7 +288,7 @@ fn revoke_works_while_paused() {
     let decision = client.apply_policy(&user, &500_000_000i128, &50, &(1_700_000_000 + 3600));
     client.pause(&owner);
 
-    client.revoke_policy(&decision);
+    client.revoke_policy(&owner, &decision);
 
     client.unpause(&owner);
 
