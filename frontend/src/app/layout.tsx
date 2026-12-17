@@ -15,9 +15,12 @@ export const metadata: Metadata = {
   title: "Cryptara | AI Crypto Guardian",
   description: "Multi-agent crypto portfolio intelligence and user-authorized execution for GOAT Network.",
   icons: {
-    icon: "/brand/logo.png",
+    icon: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
     shortcut: "/brand/logo.png",
-    apple: "/brand/logo.png",
+    apple: "/icons/icon-192.png",
   },
   manifest: "/manifest.webmanifest",
   themeColor: [
