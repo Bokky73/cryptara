@@ -1,8 +1,11 @@
 {
+  "compile_force_framework": "hardhat",
   "filter_paths": "node_modules|contracts/MockERC20.sol",
   "exclude_dependencies": true,
   "fail_on": "medium",
   "fail_pedantic": false,
-  "solc_remaps": [],
+  "solc_remaps": [
+    "@openzeppelin/=node_modules/@openzeppelin/"
+  ],
   "detectors_to_exclude": []
 }
