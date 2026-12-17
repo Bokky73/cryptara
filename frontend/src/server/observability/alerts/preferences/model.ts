@@ -13,6 +13,8 @@ export const ALERT_CHANNELS: readonly AlertDeliveryChannel[] = [
   "email",
   "telegram",
   "discord",
+  "slack",
+  "pagerduty",
 ] as const;
 
 export const ALERT_SEVERITIES: readonly AlertSeverity[] = [
@@ -103,7 +105,7 @@ export function defaultNotificationPreferences(input: {
   const channels = {} as NotificationPreferences["channels"];
   for (const channel of ALERT_CHANNELS) {
     channels[channel] = {
-      enabled: true,
+      enabled: channel !== "slack" && channel !== "pagerduty",
       minimumSeverity: "low",
     };
   }

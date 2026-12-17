@@ -1207,7 +1207,13 @@ export type AlertTriggerType =
   | "stellar_contract_ttl"
   | "rpc_degradation";
 
-export type AlertDeliveryChannel = "in_app" | "email" | "telegram" | "discord";
+export type AlertDeliveryChannel =
+  | "in_app"
+  | "email"
+  | "telegram"
+  | "discord"
+  | "slack"
+  | "pagerduty";
 
 export type AlertDeliveryStatus = "pending" | "delivered" | "failed" | "skipped" | "dead_letter";
 
@@ -1381,6 +1387,7 @@ export type ChannelPreference = {
   enabled: boolean;
   minimumSeverity: AlertSeverity;
   categories?: Partial<Record<AlertCategory, boolean>>;
+  webhookUrl?: string;
 };
 
 /**

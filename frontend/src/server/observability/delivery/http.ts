@@ -1,4 +1,9 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  assertSafeOutboundUrl,
+  assertSafeOutboundUrlAsync,
+} from "@/server/security/urlSafety";
 
 export type HttpRequest = {
   url: string;
@@ -39,18 +44,24 @@ export class HttpTransportError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
-let injectedTransport: AlertHttpTransport | undefined;
+const transportOverrideStore = new AsyncLocalStorage<AlertHttpTransport>();
 
-export function setAlertDeliveryTransport(transport: AlertHttpTransport): void {
-  injectedTransport = transport;
+function assertOverrideAllowed(apiName: string): void {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(`${apiName} cannot be used when NODE_ENV=production.`);
+  }
 }
 
-export function resetAlertDeliveryTransport(): void {
-  injectedTransport = undefined;
+export function withTransportOverride<T>(
+  transport: AlertHttpTransport,
+  fn: () => T,
+): T {
+  assertOverrideAllowed("withTransportOverride");
+  return transportOverrideStore.run(transport, fn);
 }
 
 export function getAlertDeliveryTransport(): AlertHttpTransport {
-  return injectedTransport ?? defaultAlertDeliveryTransport;
+  return transportOverrideStore.getStore() ?? defaultAlertDeliveryTransport;
 }
 
 /**
@@ -117,6 +128,18 @@ async function defaultAlertDeliveryTransport(request: HttpRequest): Promise<Http
   }
 
   try {
+    await assertSafeOutboundUrlAsync(request.url);
+  } catch (error) {
+    clearTimeout(timer);
+    request.signal?.removeEventListener("abort", onExternalAbort);
+    const message = error instanceof Error ? error.message : "Blocked unsafe outbound URL.";
+    throw new HttpTransportError("ssrf_blocked", message, {
+      retryable: false,
+      terminal: true,
+    });
+  }
+
+  try {
     const response = await fetch(request.url, {
       method: request.method ?? "POST",
       headers: request.headers,
@@ -160,5 +183,14 @@ async function defaultAlertDeliveryTransport(request: HttpRequest): Promise<Http
 }
 
 export async function sendAlertHttpRequest(request: HttpRequest): Promise<HttpResponse> {
+  try {
+    assertSafeOutboundUrl(request.url);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Blocked unsafe outbound URL.";
+    throw new HttpTransportError("ssrf_blocked", message, {
+      retryable: false,
+      terminal: true,
+    });
+  }
   return getAlertDeliveryTransport()(request);
 }

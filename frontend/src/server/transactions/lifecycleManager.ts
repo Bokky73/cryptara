@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { Hash } from "viem";
 import { parseUnits, toFunctionSelector } from "viem";
@@ -110,14 +111,24 @@ const defaultStorage: LifecycleStorageDependencies = {
   listObservations: listTransactionObservations,
 };
 
-let storageOverride: LifecycleStorageDependencies | undefined;
+const storageOverrideStore = new AsyncLocalStorage<LifecycleStorageDependencies>();
 
-export function setLifecycleStorage(deps: Partial<LifecycleStorageDependencies>) {
-  storageOverride = { ...defaultStorage, ...deps };
+function assertOverrideAllowed(apiName: string): void {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(`${apiName} cannot be used when NODE_ENV=production.`);
+  }
+}
+
+export function withStorageOverride<T>(
+  deps: Partial<LifecycleStorageDependencies>,
+  fn: () => T,
+): T {
+  assertOverrideAllowed("withStorageOverride");
+  return storageOverrideStore.run({ ...defaultStorage, ...deps }, fn);
 }
 
 function getStorage(): LifecycleStorageDependencies {
-  return storageOverride ?? defaultStorage;
+  return storageOverrideStore.getStore() ?? defaultStorage;
 }
 
 export class TransactionLifecycleError extends Error {
@@ -753,5 +764,5 @@ export async function expireTransactionIfStale(hash: string, options: { now?: ()
 }
 
 export async function listHashEvents(hash: string): Promise<TransactionLifecycleEvent[]> {
-  return listTransactionLifecycleEvents(hash);
+  return getStorage().listEvents(hash);
 }

@@ -11,14 +11,17 @@ import { HttpTransportError } from "@/server/observability/delivery/http";
 import { deliverEmailAlert } from "@/server/observability/delivery/email";
 import { deliverTelegramAlert } from "@/server/observability/delivery/telegram";
 import { deliverDiscordAlert } from "@/server/observability/delivery/discord";
-import { evaluateUrlSafety } from "@/server/security/urlSafety";
+import { deliverSlackAlert } from "@/server/observability/delivery/slack";
+import { deliverPagerDutyAlert } from "@/server/observability/delivery/pagerduty";
+import {
+  assertChannelCircuitClosed,
+  recordChannelFailure,
+  recordChannelSuccess,
+} from "@/server/observability/delivery/circuitBreaker";
+import { assertSafeOutboundUrl } from "@/server/security/urlSafety";
 
 function assertSafeWebhookUrl(url: string): string {
-  const result = evaluateUrlSafety(url);
-  if (!result.safe) {
-    throw new Error(`Unsafe webhook URL: ${result.issues.join(", ")}`);
-  }
-  return result.normalizedUrl ?? url;
+  return assertSafeOutboundUrl(url);
 }
 
 export type DeliveryResult = {
@@ -163,6 +166,22 @@ export async function deliverAlertToChannel(
     };
   }
 
+  if (channel !== "in_app") {
+    try {
+      assertChannelCircuitClosed(channel);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Circuit breaker is open.";
+      return {
+        status: "failed",
+        channel,
+        errorDetail: sanitizeDeliveryErrorDetail(message),
+        attemptCount: 0,
+        terminal: false,
+        lastAttemptAt: new Date().toISOString(),
+      };
+    }
+  }
+
   const maxAttempts = options.withRetry === false ? 1 : MAX_ATTEMPTS;
   let lastFailure: DeliveryResult | undefined;
 
@@ -185,7 +204,12 @@ export async function deliverAlertToChannel(
       lastAttemptAt: new Date().toISOString(),
     };
 
-    if (result.status === "delivered" || result.status === "skipped") {
+    if (result.status === "delivered") {
+      if (channel !== "in_app") recordChannelSuccess(channel);
+      return stamped;
+    }
+
+    if (result.status === "skipped") {
       return stamped;
     }
 
@@ -203,6 +227,10 @@ export async function deliverAlertToChannel(
         await sleep(delayMs);
       }
     }
+  }
+
+  if (channel !== "in_app") {
+    recordChannelFailure(channel);
   }
 
   return {
@@ -372,7 +400,14 @@ function getForcedFailureChannels(): Set<AlertDeliveryChannel> {
 
   for (const piece of raw.split(",")) {
     const trimmed = piece.trim().toLowerCase();
-    if (trimmed === "in_app" || trimmed === "email" || trimmed === "telegram" || trimmed === "discord") {
+    if (
+      trimmed === "in_app" ||
+      trimmed === "email" ||
+      trimmed === "telegram" ||
+      trimmed === "discord" ||
+      trimmed === "slack" ||
+      trimmed === "pagerduty"
+    ) {
       out.add(trimmed);
     }
   }
@@ -404,51 +439,93 @@ async function deliverOnce(
       }
     }
 
+    let result: DeliveryResult;
     switch (channel) {
       case "in_app":
-        return { status: "delivered", channel: "in_app" };
+        result = { status: "delivered", channel: "in_app" };
+        break;
       case "email": {
         const outcome = await deliverEmailAlert(payload, alert, {
           idempotencyKey: options.idempotencyKey,
           signal: options.signal,
         });
         if ("skipped" in outcome) {
-          return { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+          result = { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+        } else {
+          result = {
+            status: "delivered",
+            channel,
+            providerMessageId: outcome.providerMessageId,
+            terminal: false,
+          };
         }
-        return {
-          status: "delivered",
-          channel,
-          providerMessageId: outcome.providerMessageId,
-          terminal: false,
-        };
+        break;
       }
       case "telegram": {
         const outcome = await deliverTelegramAlert(payload, alert, { signal: options.signal });
         if ("skipped" in outcome) {
-          return { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+          result = { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+        } else {
+          result = {
+            status: "delivered",
+            channel,
+            providerMessageId: outcome.providerMessageId,
+            terminal: false,
+          };
         }
-        return {
-          status: "delivered",
-          channel,
-          providerMessageId: outcome.providerMessageId,
-          terminal: false,
-        };
+        break;
       }
       case "discord": {
         const outcome = await deliverDiscordAlert(payload, alert, { signal: options.signal });
         if ("skipped" in outcome) {
-          return { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+          result = { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+        } else {
+          result = {
+            status: "delivered",
+            channel,
+            ...(outcome.providerMessageId ? { providerMessageId: outcome.providerMessageId } : {}),
+            terminal: false,
+          };
         }
-        return {
-          status: "delivered",
-          channel,
-          ...(outcome.providerMessageId ? { providerMessageId: outcome.providerMessageId } : {}),
-          terminal: false,
-        };
+        break;
+      }
+      case "slack": {
+        const outcome = await deliverSlackAlert(payload, alert, { signal: options.signal });
+        if ("skipped" in outcome) {
+          result = { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+        } else {
+          result = {
+            status: "delivered",
+            channel,
+            ...(outcome.providerMessageId ? { providerMessageId: outcome.providerMessageId } : {}),
+            terminal: false,
+          };
+        }
+        break;
+      }
+      case "pagerduty": {
+        const outcome = await deliverPagerDutyAlert(payload, alert, {
+          dedupKey: options.idempotencyKey,
+          signal: options.signal,
+        });
+        if ("skipped" in outcome) {
+          result = { status: "skipped", channel, errorDetail: outcome.reason, terminal: true };
+        } else {
+          result = {
+            status: "delivered",
+            channel,
+            providerMessageId: outcome.providerMessageId,
+            terminal: false,
+          };
+        }
+        break;
       }
       default:
-        return { status: "skipped", channel, errorDetail: "unknown channel", terminal: true };
+        result = { status: "skipped", channel, errorDetail: "unknown channel", terminal: true };
+        break;
     }
+
+    return result;
   } catch (error) {
     if (error instanceof HttpTransportError) {
       return {
@@ -487,6 +564,14 @@ function resolveWebhookDestination(
 
   if (channel === "email") {
     return process.env.ALERT_EMAIL_WEBHOOK_URL || undefined;
+  }
+
+  if (channel === "slack") {
+    return process.env.ALERT_SLACK_WEBHOOK_URL || undefined;
+  }
+
+  if (channel === "pagerduty") {
+    return process.env.ALERT_PAGERDUTY_EVENTS_URL || undefined;
   }
 
   return undefined;

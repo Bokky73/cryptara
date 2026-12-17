@@ -302,6 +302,8 @@ export function summarizeDeliveries(deliveries: AlertDelivery[]) {
     email: "no_env",
     telegram: "no_env",
     discord: "no_env",
+    slack: "no_env",
+    pagerduty: "no_env",
   };
 
   return {
@@ -313,7 +315,7 @@ export function summarizeDeliveries(deliveries: AlertDelivery[]) {
       ...deliveries
         .filter((delivery) => delivery.status === "skipped")
         .map((delivery) => ({ channel: delivery.channel, reason: delivery.errorDetail ?? "skipped" })),
-      ...(["in_app", "email", "telegram", "discord"] as AlertDeliveryChannel[])
+      ...(["in_app", "email", "telegram", "discord", "slack", "pagerduty"] as AlertDeliveryChannel[])
         .filter((channel) => !deliveries.some((delivery) => delivery.channel === channel))
         .map((channel) => ({ channel, reason: deliverableByChannel[channel] === "delivered" ? "in-app inbox is always available" : "delivery channel is not configured" })),
     ],

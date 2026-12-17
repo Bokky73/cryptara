@@ -3,6 +3,8 @@ import { cleanup } from "@testing-library/react";
 
 afterEach(() => {
   cleanup();
-  window.localStorage.clear();
-  window.history?.replaceState(null, "", "/");
+  if (typeof window !== "undefined") {
+    window.localStorage.clear();
+    window.history?.replaceState(null, "", "/");
+  }
 });

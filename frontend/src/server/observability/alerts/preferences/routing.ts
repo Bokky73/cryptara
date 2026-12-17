@@ -26,6 +26,8 @@ const REASON_KEYS: readonly AlertDeliveryChannel[] = [
   "email",
   "telegram",
   "discord",
+  "slack",
+  "pagerduty",
 ] as const;
 
 /**

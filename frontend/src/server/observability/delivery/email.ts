@@ -6,6 +6,7 @@ import {
   sendAlertHttpRequest,
   throwForHttpStatus,
 } from "@/server/observability/delivery/http";
+import { assertSafeOutboundUrl } from "@/server/security/urlSafety";
 
 export type EmailDeliverySuccess = {
   providerMessageId: string;
@@ -69,6 +70,8 @@ export async function deliverEmailAlert(
     };
   }
 
+  const safeUrl = assertSafeOutboundUrl(url);
+
   const timestamp = String(Math.floor(Date.now() / 1000));
   const body = JSON.stringify({
     channel: "email",
@@ -78,7 +81,7 @@ export async function deliverEmailAlert(
   const signature = signEmailWebhookPayload(secret, timestamp, body);
 
   const response = await sendAlertHttpRequest({
-    url,
+    url: safeUrl,
     method: "POST",
     headers: {
       "content-type": "application/json",
