@@ -10,10 +10,10 @@ const isDev = process.env.NODE_ENV === "development";
 const walletConnectOrigins = "https://*.walletconnect.com https://*.walletconnect.org https://relay.walletconnect.com https://verify.walletconnect.com";
 // RainbowKit asset CDN
 const rainbowKitOrigins = "https://assets.coingecko.com https://tokens.1inch.io https://raw.githubusercontent.com";
-// Stellar Horizon and Soroban RPC endpoints
-const stellarOrigins = "https://horizon.stellar.org https://horizon-testnet.stellar.org https://mainnet.sorobanrpc.com https://soroban-rpc.testnet.stellar.gateway.fm https://soroban-rpc.mainnet.stellar.gateway.fm https://horizon.stellar.lobstr.co";
-// EVM RPC endpoints (Base, GOAT Network)
-const evmRpcOrigins = "https://rpc.goat.network https://mainnet.base.org https://sepolia.base.org https://*.base.org";
+// Stellar Horizon and Soroban RPC endpoints (Pubnet + Testnet)
+const stellarOrigins = "https://horizon.stellar.org https://horizon-testnet.stellar.org https://mainnet.sorobanrpc.com https://soroban-testnet.stellar.org https://soroban-rpc.testnet.stellar.gateway.fm https://soroban-rpc.mainnet.stellar.gateway.fm https://horizon.stellar.lobstr.co";
+// EVM RPC endpoints (Base, GOAT Network, Arbitrum, Optimism, Polygon, Sepolia)
+const evmRpcOrigins = "https://rpc.goat.network https://mainnet.base.org https://sepolia.base.org https://*.base.org https://arb1.arbitrum.io https://sepolia.arbitrum.io https://mainnet.optimism.io https://sepolia.optimism.io https://polygon-rpc.com https://rpc.ankr.com https://rpc.sepolia.org https://ethereum-sepolia-rpc.publicnode.com";
 // WalletConnect explorer and metadata API
 const walletConnectApiOrigins = "https://explorer-api.walletconnect.com https://api.web3modal.org";
 
