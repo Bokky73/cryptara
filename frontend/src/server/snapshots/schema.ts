@@ -83,6 +83,7 @@ export type RiskSnapshotRecord = {
   canonicalHash: string;
   identityKey: string;
   revocationTokenHash: string;
+  ownerWallet?: string;
   createdAt: string;
   expiresAt: string;
   revokedAt?: string;

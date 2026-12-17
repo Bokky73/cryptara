@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { checkRateLimitProfile } from "@/server/security/rateLimit";
 import { apiCacheStrategy } from "@/server/cache/strategy";
 import { getCacheMetricsReport } from "@/server/cache/metrics";
 import { getCacheStore } from "@/server/cache/config";
@@ -37,7 +38,9 @@ function storageFailureResponse(required: boolean, detail: string) {
   );
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const rateLimited = checkRateLimitProfile(request, "healthcheck");
+  if (rateLimited) return rateLimited;
   // Evaluated on every health call so an operator sees the live gate state, not
   // a value cached from before the misconfiguration was introduced.
   const storageRequired = isLiveStorageRequired();

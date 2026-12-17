@@ -1,6 +1,12 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
-import { resolveWalletSession } from "@/server/security/walletSession";
+import {
+  clearWalletCookie,
+  readRawSessionCookieValue,
+  resolveWalletSessionAsync,
+  revokeWalletSession,
+  revokeWalletSessionsForAddress,
+} from "@/server/security/walletSession";
 import { checkRateLimitProfile } from "@/server/security/rateLimit";
 import { eraseWalletData } from "@/server/privacy/retention/erase";
 import { deleteWalletDataFromPg } from "@/server/storage";
@@ -56,10 +62,10 @@ export async function DELETE(request: NextRequest) {
   const network = url.searchParams.get("network") ?? undefined;
   const chainFamily = (url.searchParams.get("chainFamily") as "evm" | "stellar") ?? undefined;
 
-  const session = resolveWalletSession(request, { suppliedWallet });
+  const session = await resolveWalletSessionAsync(request, { suppliedWallet });
   if (session.response) return session.response;
 
-  return handleErasure(session.wallet!, network, chainFamily);
+  return handleErasure(session.wallet!, network, chainFamily, readRawSessionCookieValue(request));
 }
 
 export async function POST(request: NextRequest) {
@@ -74,16 +80,17 @@ export async function POST(request: NextRequest) {
       ? (body.chainFamily as "evm" | "stellar")
       : undefined;
 
-  const session = resolveWalletSession(request, { suppliedWallet });
+  const session = await resolveWalletSessionAsync(request, { suppliedWallet });
   if (session.response) return session.response;
 
-  return handleErasure(session.wallet!, network, chainFamily);
+  return handleErasure(session.wallet!, network, chainFamily, readRawSessionCookieValue(request));
 }
 
 async function handleErasure(
   walletAddress: string,
   network: string | undefined,
   chainFamily: "evm" | "stellar" | undefined,
+  rawCookie?: string,
 ): Promise<NextResponse> {
   const normalized = walletAddress.trim();
   const isEvm = normalized.startsWith("0x");
@@ -121,8 +128,13 @@ async function handleErasure(
         : {}),
     });
 
+    if (rawCookie) {
+      revokeWalletSession(rawCookie, "privacy_erasure");
+    }
+    await revokeWalletSessionsForAddress(normalized, "privacy_erasure");
+
     response.headers.set("Cache-Control", "no-store");
-    return response;
+    return clearWalletCookie(response);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(

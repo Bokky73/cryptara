@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { readRiskSnapshot } from "@/server/snapshots/store";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
 
 const SNAPSHOT_ID = /^snapshot_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const querySchema = z.object({
+  download: z.enum(["0", "1"]).optional(),
+});
 
 function failureStatus(code: string): number {
   if (code === "not_found") return 404;
@@ -16,28 +23,45 @@ function secureHeaders(response: Response) {
   return response;
 }
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const { id } = await params;
-  if (!SNAPSHOT_ID.test(id)) {
-    return secureHeaders(NextResponse.json({ error: "Invalid snapshot id." }, { status: 400 }));
-  }
+export const GET = withApiHandler(
+  {
+    querySchema,
+    rateLimit: "readPublic",
+    span: "snapshots.read",
+  },
+  async ({ query, params }) => {
+    const { id } = params;
+    if (!SNAPSHOT_ID.test(id)) {
+      return secureHeaders(
+        jsonError({ code: "validation_error", message: "Invalid snapshot id.", status: 400 }),
+      );
+    }
 
-  const result = await readRiskSnapshot(id);
-  if (!result.ok) {
-    return secureHeaders(NextResponse.json({ error: result.detail, code: result.code }, { status: failureStatus(result.code) }));
-  }
+    const result = await readRiskSnapshot(id);
+    if (!result.ok) {
+      const status = failureStatus(result.code);
+      return secureHeaders(
+        jsonError(
+          {
+            code: status === 404 ? "not_found" : "validation_error",
+            message: result.detail,
+            status,
+          },
+          { legacy: { error: result.detail, code: result.code } },
+        ),
+      );
+    }
 
-  const download = new URL(request.url).searchParams.get("download") === "1";
-  if (download) {
-    return secureHeaders(new Response(`${JSON.stringify(result.snapshot, null, 2)}\n`, {
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": `attachment; filename="cryptara-${id}.json"`,
-      },
-    }));
-  }
-  return secureHeaders(NextResponse.json({ snapshot: result.snapshot }));
-}
+    if (query.download === "1") {
+      return secureHeaders(
+        new Response(`${JSON.stringify(result.snapshot, null, 2)}\n`, {
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": `attachment; filename="cryptara-${id}.json"`,
+          },
+        }),
+      );
+    }
+    return secureHeaders(NextResponse.json({ snapshot: result.snapshot }));
+  },
+);

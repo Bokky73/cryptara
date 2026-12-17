@@ -1,13 +1,39 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { normalizeStellarNetworkId } from "@/lib/stellar/config";
 import { isTransactionHashForChain } from "@/lib/chainIdentity";
 import { getRiskPublicationStatus } from "@/server/stellar/riskRegistry";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
 
-export async function GET(request: Request) {
-  const params = new URL(request.url).searchParams;
-  const network = normalizeStellarNetworkId(params.get("network") ?? undefined);
-  const hash = params.get("hash") ?? "";
-  if (!network || !isTransactionHashForChain(hash, "stellar")) return NextResponse.json({ error: "Invalid Stellar network or transaction hash" }, { status: 400 });
-  try { return NextResponse.json(await getRiskPublicationStatus(network, hash)); }
-  catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Could not read transaction status" }, { status: 502 }); }
-}
+const querySchema = z.object({
+  network: z.string().trim().min(1).max(64),
+  hash: z.string().trim().min(1).max(100),
+});
+
+export const GET = withApiHandler(
+  {
+    querySchema,
+    rateLimit: "readPublic",
+    span: "stellar.registry.status",
+  },
+  async ({ query }) => {
+    const network = normalizeStellarNetworkId(query.network);
+    if (!network || !isTransactionHashForChain(query.hash, "stellar")) {
+      return jsonError({
+        code: "validation_error",
+        message: "Invalid Stellar network or transaction hash",
+        status: 400,
+      });
+    }
+    try {
+      return NextResponse.json(await getRiskPublicationStatus(network, query.hash));
+    } catch (error) {
+      return jsonError({
+        code: "provider_timeout",
+        message: error instanceof Error ? error.message : "Could not read transaction status",
+        status: 502,
+      });
+    }
+  },
+);

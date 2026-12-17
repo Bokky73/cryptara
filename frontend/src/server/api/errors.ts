@@ -212,6 +212,7 @@ export interface ApiHandlerContext<TBody = unknown, TQuery = unknown> {
   body: TBody;
   query: TQuery;
   params: Record<string, string>;
+  auth?: unknown;
 }
 
 export interface ApiHandlerConfig<TBody = unknown, TQuery = unknown> {
@@ -336,7 +337,8 @@ async function readBodyWithLimit(
 
 function parseQuery(request: NextRequest): Record<string, string | string[]> {
   const result: Record<string, string | string[]> = {};
-  request.nextUrl.searchParams.forEach((value, key) => {
+  const searchParams = request.nextUrl?.searchParams ?? new URL(request.url).searchParams;
+  searchParams.forEach((value, key) => {
     const existing = result[key];
     if (existing === undefined) {
       result[key] = value;
@@ -356,21 +358,22 @@ function parseQuery(request: NextRequest): Record<string, string | string[]> {
 export function withApiHandler<TBody = unknown, TQuery = unknown>(
   config: ApiHandlerConfig<TBody, TQuery>,
   handler: ApiHandler<TBody, TQuery>,
-): (request: NextRequest, context?: { params?: Record<string, string> }) => Promise<Response> {
+): (
+  request: NextRequest,
+  context?: { params?: Record<string, string> | Promise<Record<string, string>> },
+) => Promise<Response> {
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const bodyMethods = config.bodyMethods ?? DEFAULT_BODY_METHODS;
 
   return async (request, context) => {
     const requestId = getCorrelationId() ?? createRequestId();
-    const params = context?.params ?? {};
+    const params = context?.params ? await context.params : {};
 
     try {
       if (config.rateLimit) {
         await config.rateLimit(request);
       }
-      if (config.auth) {
-        await config.auth(request);
-      }
+      const authResult = config.auth ? await config.auth(request) : undefined;
 
       let body: TBody = undefined as unknown as TBody;
       const method = request.method.toUpperCase();
@@ -421,7 +424,7 @@ export function withApiHandler<TBody = unknown, TQuery = unknown>(
         query = result.data as TQuery;
       }
 
-      return await handler({ request, requestId, body, query, params });
+      return await handler({ request, requestId, body, query, params, auth: authResult });
     } catch (error) {
       const apiError = toApiError(error);
       if (apiError.code === "internal_error" && !(error instanceof ApiError)) {

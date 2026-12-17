@@ -11,6 +11,7 @@ const bodySchema = z.object({
 export const POST = withApiHandler(
   {
     schema: bodySchema,
+    rateLimit: "portfolioReview",
     maxBodyBytes: 16 * 1024,
   },
   async ({ data }) => {

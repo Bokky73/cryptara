@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { checkRateLimit } from "@/server/security/rateLimit";
 import { listDiscoveryCandidates } from "@/server/discovery/pipeline";
 import { fetchLiveDiscoveryCandidates, isOfflineSnapshot } from "@/server/discovery/sources";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
+import { routeGuard } from "@/server/security/authz";
 
 const bodySchema = z.object({
   chain: z.string().min(1).max(64).optional(),
@@ -11,8 +13,13 @@ const bodySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 
-function encodeCursor(candidate: { chain: string; pairAddress: string }): string {
-  return Buffer.from(JSON.stringify({ chain: candidate.chain, pairAddress: candidate.pairAddress }), "utf8")
+const querySchema = z.object({
+  cursor: z.string().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+function encodeCursor(candidate: { chain: string; pairAddress?: string }): string {
+  return Buffer.from(JSON.stringify({ chain: candidate.chain, pairAddress: candidate.pairAddress ?? "" }), "utf8")
     .toString("base64url");
 }
 
@@ -29,71 +36,63 @@ function decodeCursor(cursor: string): { chain: string; pairAddress: string } | 
 }
 
 function compareCandidates(
-  a: { chain: string; pairAddress: string },
-  b: { chain: string; pairAddress: string },
+  a: { chain: string; pairAddress?: string },
+  b: { chain: string; pairAddress?: string },
 ): number {
   if (a.chain !== b.chain) {
     return a.chain < b.chain ? -1 : 1;
   }
-  if (a.pairAddress !== b.pairAddress) {
-    return a.pairAddress < b.pairAddress ? -1 : 1;
+  const pairA = a.pairAddress ?? "";
+  const pairB = b.pairAddress ?? "";
+  if (pairA !== pairB) {
+    return pairA < pairB ? -1 : 1;
   }
   return 0;
 }
 
-export async function POST(request: Request) {
-  const rateLimited = checkRateLimit(request, { namespace: "discovery:candidates", limit: 30, windowMs: 60_000 });
+export const POST = withApiHandler(
+  {
+    schema: { body: bodySchema, query: querySchema },
+    rateLimit: { namespace: "discovery:candidates", limit: 30, windowMs: 60_000 },
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "discovery.candidates",
+  },
+  async ({ body, query }) => {
+    const rawCursor = query.cursor ?? body.cursor;
+    const effectiveLimit = query.limit ?? body.limit;
+    const cursor = rawCursor ? decodeCursor(rawCursor) : null;
 
-  if (rateLimited) {
-    return rateLimited;
-  }
+    if (rawCursor && !cursor) {
+      return jsonError({ code: "validation_error", message: "invalid_cursor", status: 400 });
+    }
 
-  const url = new URL(request.url);
-  const body = await request.json().catch(() => ({}));
-  const parsed = bodySchema.safeParse({
-    ...(typeof body === "object" && body !== null ? body : {}),
-    cursor: url.searchParams.get("cursor") ?? (body as { cursor?: unknown })?.cursor,
-    limit: url.searchParams.get("limit") ?? (body as { limit?: unknown })?.limit,
-  });
+    const candidates = await listDiscoveryCandidates(body.chain, {
+      listCandidates: async (chain) => {
+        const live = await fetchLiveDiscoveryCandidates(chain);
+        return body.provider === "manual"
+          ? live.candidates
+          : live.candidates.filter((candidate) => candidate.source === body.provider);
+      },
+    });
 
-  if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
-  }
+    const ordered = [...candidates].sort(compareCandidates);
+    const startIndex = cursor
+      ? ordered.findIndex((candidate) => compareCandidates(candidate, cursor) > 0)
+      : 0;
+    const pageStart = startIndex === -1 ? ordered.length : startIndex;
+    const page = ordered.slice(pageStart, pageStart + effectiveLimit);
+    const hasMore = pageStart + effectiveLimit < ordered.length;
+    const nextCursor = hasMore && page.length > 0 ? encodeCursor(page[page.length - 1]) : null;
 
-  const cursor = parsed.data.cursor ? decodeCursor(parsed.data.cursor) : null;
-
-  if (parsed.data.cursor && !cursor) {
-    return NextResponse.json({ error: "invalid_cursor" }, { status: 400 });
-  }
-
-  const candidates = await listDiscoveryCandidates(parsed.data.chain, {
-    listCandidates: async (chain) => {
-      const live = await fetchLiveDiscoveryCandidates(chain);
-      const filteredByProvider = parsed.data.provider === "manual"
-        ? live.candidates
-        : live.candidates.filter((candidate) => candidate.source === parsed.data.provider);
-
-      return filteredByProvider;
-    },
-  });
-
-  const ordered = [...candidates].sort(compareCandidates);
-  const startIndex = cursor
-    ? ordered.findIndex((candidate) => compareCandidates(candidate, cursor) > 0)
-    : 0;
-  const pageStart = startIndex === -1 ? ordered.length : startIndex;
-  const page = ordered.slice(pageStart, pageStart + parsed.data.limit);
-  const hasMore = pageStart + parsed.data.limit < ordered.length;
-  const nextCursor = hasMore && page.length > 0 ? encodeCursor(page[page.length - 1]) : null;
-
-  return NextResponse.json({
-    candidates: page,
-    nextCursor,
-    origin: {
-      source: page.some((candidate) => isOfflineSnapshot(candidate))
-        ? "offline_snapshot"
-        : "live_provider",
-      fetchedAt: new Date().toISOString(),
-    },
-  });
-}
+    return NextResponse.json({
+      candidates: page,
+      nextCursor,
+      origin: {
+        source: page.some((candidate) => isOfflineSnapshot(candidate))
+          ? "offline_snapshot"
+          : "live_provider",
+        fetchedAt: new Date().toISOString(),
+      },
+    });
+  },
+);

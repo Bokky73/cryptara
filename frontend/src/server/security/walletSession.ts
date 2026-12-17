@@ -81,10 +81,10 @@ export interface WalletChallengeVerifyResult {
 }
 
 // ---------------------------------------------------------------------------
-// Issue #36: Server-side nonce store with TTL and atomic consume
+// Issue #36 & #233: Distributed WalletSessionStore for nonces and revocations
 // ---------------------------------------------------------------------------
 
-type NonceEntry = {
+export type NonceEntry = {
   expiresAt: number; // Unix ms
   walletAddress: string;
   family: WalletFamily;
@@ -96,9 +96,25 @@ type SessionRevokeEntry = {
   expiresAt: number; // Unix ms — purge after this point
 };
 
+export interface WalletSessionStore {
+  registerNonce(nonce: string, entry: NonceEntry): Promise<void>;
+  consumeNonce(
+    nonce: string,
+    walletAddress: string,
+    family: WalletFamily,
+    network: string,
+  ): Promise<NonceEntry | undefined>;
+  revokeToken(tokenKey: string, expiresAt: number): Promise<void>;
+  isTokenRevoked(tokenKey: string): Promise<boolean>;
+  revokeWallet(walletAddress: string, expiresAt: number): Promise<void>;
+  isWalletRevoked(walletAddress: string): Promise<boolean>;
+}
+
 type WalletSessionGlobal = typeof globalThis & {
   __cryptaraNonceStore?: Map<string, NonceEntry>;
   __cryptaraRevokedSessions?: Map<string, SessionRevokeEntry>;
+  __cryptaraRevokedWallets?: Map<string, SessionRevokeEntry>;
+  __cryptaraWalletSessionStore?: WalletSessionStore;
 };
 
 function getNonceStore(): Map<string, NonceEntry> {
@@ -111,6 +127,12 @@ function getRevokedSessions(): Map<string, SessionRevokeEntry> {
   const g = globalThis as WalletSessionGlobal;
   if (!g.__cryptaraRevokedSessions) g.__cryptaraRevokedSessions = new Map();
   return g.__cryptaraRevokedSessions;
+}
+
+function getRevokedWallets(): Map<string, SessionRevokeEntry> {
+  const g = globalThis as WalletSessionGlobal;
+  if (!g.__cryptaraRevokedWallets) g.__cryptaraRevokedWallets = new Map();
+  return g.__cryptaraRevokedWallets;
 }
 
 /** Remove expired entries to keep memory footprint bounded. */
@@ -128,25 +150,18 @@ function pruneExpiredRevocations(): void {
   for (const [key, entry] of store) {
     if (entry.expiresAt <= now) store.delete(key);
   }
+  const wallets = getRevokedWallets();
+  for (const [key, entry] of wallets) {
+    if (entry.expiresAt <= now) wallets.delete(key);
+  }
 }
 
-/**
- * Register a freshly minted nonce in the server-side store.
- * The store is the authoritative source of truth — the HttpOnly cookie
- * is a bearer token that lets the client present the nonce, but
- * verification requires the nonce to be present AND unconsumed here.
- */
-function registerNonce(nonce: string, entry: NonceEntry): void {
+function registerNonceSync(nonce: string, entry: NonceEntry): void {
   pruneExpiredNonces();
   getNonceStore().set(nonce, entry);
 }
 
-/**
- * Atomically consume a nonce. Returns the stored entry if the nonce
- * exists, is not expired, and matches the supplied wallet/family/network.
- * Deletes the entry on success so it cannot be reused (single-use guarantee).
- */
-function consumeNonce(
+function consumeNonceSync(
   nonce: string,
   walletAddress: string,
   family: WalletFamily,
@@ -169,6 +184,369 @@ function consumeNonce(
   }
   store.delete(nonce); // atomic consume — now single-use
   return entry;
+}
+
+/**
+ * In-memory WalletSessionStore backed by globalThis Maps.
+ * Used in unit tests and local development when no Redis/Postgres store is configured.
+ */
+export class MemoryWalletSessionStore implements WalletSessionStore {
+  async registerNonce(nonce: string, entry: NonceEntry): Promise<void> {
+    registerNonceSync(nonce, entry);
+  }
+
+  async consumeNonce(
+    nonce: string,
+    walletAddress: string,
+    family: WalletFamily,
+    network: string,
+  ): Promise<NonceEntry | undefined> {
+    return consumeNonceSync(nonce, walletAddress, family, network);
+  }
+
+  async revokeToken(tokenKey: string, expiresAt: number): Promise<void> {
+    pruneExpiredRevocations();
+    getRevokedSessions().set(tokenKey, { expiresAt });
+  }
+
+  async isTokenRevoked(tokenKey: string): Promise<boolean> {
+    pruneExpiredRevocations();
+    const entry = getRevokedSessions().get(tokenKey);
+    return Boolean(entry && entry.expiresAt > Date.now());
+  }
+
+  async revokeWallet(walletAddress: string, expiresAt: number): Promise<void> {
+    pruneExpiredRevocations();
+    getRevokedWallets().set(walletAddress, { expiresAt });
+  }
+
+  async isWalletRevoked(walletAddress: string): Promise<boolean> {
+    pruneExpiredRevocations();
+    const entry = getRevokedWallets().get(walletAddress);
+    return Boolean(entry && entry.expiresAt > Date.now());
+  }
+}
+
+type RedisSessionClient = {
+  set(key: string, value: string, ...args: unknown[]): Promise<unknown>;
+  get(key: string): Promise<string | null>;
+  getdel?(key: string): Promise<string | null>;
+  del(key: string): Promise<unknown>;
+  pexpire?(key: string, ms: number): Promise<unknown>;
+  eval?(script: string, numKeys: number, ...args: unknown[]): Promise<unknown>;
+};
+
+/**
+ * Redis-backed WalletSessionStore (compatible with ioredis and node-redis).
+ * Uses atomic GETDEL (or Lua GET+DEL fallback) to prevent concurrent nonce replay.
+ */
+export class RedisWalletSessionStore implements WalletSessionStore {
+  constructor(private readonly client: RedisSessionClient) {}
+
+  private nonceKey(nonce: string): string {
+    return `cryptara:ws:nonce:${nonce}`;
+  }
+
+  private tokenKey(tokenKey: string): string {
+    return `cryptara:ws:revoked:token:${tokenKey}`;
+  }
+
+  private walletKey(walletAddress: string): string {
+    return `cryptara:ws:revoked:wallet:${walletAddress}`;
+  }
+
+  private async setWithTtl(key: string, value: string, expiresAt: number): Promise<void> {
+    const ttlMs = Math.max(1_000, expiresAt - Date.now());
+    await this.client.set(key, value, "PX", ttlMs);
+    if (this.client.pexpire) {
+      await this.client.pexpire(key, ttlMs).catch(() => undefined);
+    }
+  }
+
+  private async atomicGetDel(key: string): Promise<string | null> {
+    if (typeof this.client.getdel === "function") {
+      return this.client.getdel(key);
+    }
+    if (typeof this.client.eval === "function") {
+      const res = await this.client.eval(
+        "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v",
+        1,
+        key,
+      );
+      return typeof res === "string" ? res : null;
+    }
+    const value = await this.client.get(key);
+    if (value !== null) {
+      await this.client.del(key);
+    }
+    return value;
+  }
+
+  async registerNonce(nonce: string, entry: NonceEntry): Promise<void> {
+    await this.setWithTtl(this.nonceKey(nonce), JSON.stringify(entry), entry.expiresAt);
+  }
+
+  async consumeNonce(
+    nonce: string,
+    walletAddress: string,
+    family: WalletFamily,
+    network: string,
+  ): Promise<NonceEntry | undefined> {
+    const raw = await this.atomicGetDel(this.nonceKey(nonce));
+    if (!raw) return undefined;
+    try {
+      const entry = JSON.parse(raw) as NonceEntry;
+      if (entry.expiresAt <= Date.now()) return undefined;
+      if (
+        entry.walletAddress !== walletAddress ||
+        entry.family !== family ||
+        entry.network !== network
+      ) {
+        return undefined;
+      }
+      return entry;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async revokeToken(tokenKey: string, expiresAt: number): Promise<void> {
+    await this.setWithTtl(this.tokenKey(tokenKey), "1", expiresAt);
+  }
+
+  async isTokenRevoked(tokenKey: string): Promise<boolean> {
+    return (await this.client.get(this.tokenKey(tokenKey))) !== null;
+  }
+
+  async revokeWallet(walletAddress: string, expiresAt: number): Promise<void> {
+    await this.setWithTtl(this.walletKey(walletAddress), "1", expiresAt);
+  }
+
+  async isWalletRevoked(walletAddress: string): Promise<boolean> {
+    return (await this.client.get(this.walletKey(walletAddress))) !== null;
+  }
+}
+
+/**
+ * Upstash REST-backed WalletSessionStore using atomic GETDEL for single-use nonces.
+ */
+export class UpstashWalletSessionStore implements WalletSessionStore {
+  constructor(
+    private readonly url: string,
+    private readonly token: string,
+  ) {}
+
+  private async command<T>(...args: (string | number)[]): Promise<T> {
+    const res = await fetch(`${this.url}/${args.map((a) => encodeURIComponent(String(a))).join("/")}`, {
+      headers: { Authorization: `Bearer ${this.token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`Upstash command failed: ${res.status}`);
+    const body = (await res.json()) as { result: T };
+    return body.result;
+  }
+
+  async registerNonce(nonce: string, entry: NonceEntry): Promise<void> {
+    const ttlMs = Math.max(1_000, entry.expiresAt - Date.now());
+    await this.command("SET", `cryptara:ws:nonce:${nonce}`, JSON.stringify(entry), "PX", ttlMs);
+  }
+
+  async consumeNonce(
+    nonce: string,
+    walletAddress: string,
+    family: WalletFamily,
+    network: string,
+  ): Promise<NonceEntry | undefined> {
+    const raw = await this.command<string | null>("GETDEL", `cryptara:ws:nonce:${nonce}`);
+    if (!raw) return undefined;
+    try {
+      const entry = JSON.parse(raw) as NonceEntry;
+      if (entry.expiresAt <= Date.now()) return undefined;
+      if (
+        entry.walletAddress !== walletAddress ||
+        entry.family !== family ||
+        entry.network !== network
+      ) {
+        return undefined;
+      }
+      return entry;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async revokeToken(tokenKey: string, expiresAt: number): Promise<void> {
+    const ttlMs = Math.max(1_000, expiresAt - Date.now());
+    await this.command("SET", `cryptara:ws:revoked:token:${tokenKey}`, "1", "PX", ttlMs);
+  }
+
+  async isTokenRevoked(tokenKey: string): Promise<boolean> {
+    const res = await this.command<string | null>("GET", `cryptara:ws:revoked:token:${tokenKey}`);
+    return res !== null;
+  }
+
+  async revokeWallet(walletAddress: string, expiresAt: number): Promise<void> {
+    const ttlMs = Math.max(1_000, expiresAt - Date.now());
+    await this.command("SET", `cryptara:ws:revoked:wallet:${walletAddress}`, "1", "PX", ttlMs);
+  }
+
+  async isWalletRevoked(walletAddress: string): Promise<boolean> {
+    const res = await this.command<string | null>("GET", `cryptara:ws:revoked:wallet:${walletAddress}`);
+    return res !== null;
+  }
+}
+
+type PgQueryFn = (
+  sql: string,
+  params: unknown[],
+) => Promise<{ rows: Array<Record<string, unknown>> }>;
+
+/**
+ * PostgreSQL-backed WalletSessionStore using atomic DELETE ... RETURNING for nonces.
+ */
+export class PostgresWalletSessionStore implements WalletSessionStore {
+  constructor(private readonly query: PgQueryFn) {}
+
+  async registerNonce(nonce: string, entry: NonceEntry): Promise<void> {
+    await this.query(
+      `INSERT INTO wallet_session_nonces (nonce, wallet_address, family, network, origin, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (nonce) DO UPDATE SET
+         wallet_address = EXCLUDED.wallet_address,
+         family = EXCLUDED.family,
+         network = EXCLUDED.network,
+         origin = EXCLUDED.origin,
+         expires_at = EXCLUDED.expires_at`,
+      [nonce, entry.walletAddress, entry.family, entry.network, entry.origin, new Date(entry.expiresAt)],
+    );
+  }
+
+  async consumeNonce(
+    nonce: string,
+    walletAddress: string,
+    family: WalletFamily,
+    network: string,
+  ): Promise<NonceEntry | undefined> {
+    const { rows } = await this.query(
+      `DELETE FROM wallet_session_nonces
+       WHERE nonce = $1
+         AND wallet_address = $2
+         AND family = $3
+         AND network = $4
+         AND expires_at > now()
+       RETURNING wallet_address, family, network, origin, expires_at`,
+      [nonce, walletAddress, family, network],
+    );
+    const row = rows[0];
+    if (!row) return undefined;
+    return {
+      walletAddress: String(row.wallet_address),
+      family: row.family as WalletFamily,
+      network: String(row.network),
+      origin: String(row.origin ?? ""),
+      expiresAt: new Date(row.expires_at as string | Date).getTime(),
+    };
+  }
+
+  async revokeToken(tokenKey: string, expiresAt: number): Promise<void> {
+    await this.query(
+      `INSERT INTO wallet_session_revocations (key, kind, expires_at)
+       VALUES ($1, 'token', $2)
+       ON CONFLICT (key) DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+      [tokenKey, new Date(expiresAt)],
+    );
+  }
+
+  async isTokenRevoked(tokenKey: string): Promise<boolean> {
+    const { rows } = await this.query(
+      `SELECT 1 FROM wallet_session_revocations
+       WHERE key = $1 AND kind = 'token' AND expires_at > now()
+       LIMIT 1`,
+      [tokenKey],
+    );
+    return rows.length > 0;
+  }
+
+  async revokeWallet(walletAddress: string, expiresAt: number): Promise<void> {
+    await this.query(
+      `INSERT INTO wallet_session_revocations (key, kind, expires_at)
+       VALUES ($1, 'wallet', $2)
+       ON CONFLICT (key) DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+      [walletAddress, new Date(expiresAt)],
+    );
+  }
+
+  async isWalletRevoked(walletAddress: string): Promise<boolean> {
+    const { rows } = await this.query(
+      `SELECT 1 FROM wallet_session_revocations
+       WHERE key = $1 AND kind = 'wallet' AND expires_at > now()
+       LIMIT 1`,
+      [walletAddress],
+    );
+    return rows.length > 0;
+  }
+}
+
+function createWalletSessionStore(): WalletSessionStore {
+  const kind = (process.env.WALLET_SESSION_STORE ?? process.env.RATE_LIMIT_STORE ?? "memory").toLowerCase();
+
+  if (kind === "upstash" || (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && kind !== "memory")) {
+    const url = process.env.UPSTASH_REDIS_REST_URL;
+    const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+    if (url && token) {
+      return new UpstashWalletSessionStore(url, token);
+    }
+  }
+
+  if (kind === "redis" && process.env.REDIS_URL) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { createClient } = require("redis") as {
+        createClient: (opts: { url: string }) => RedisSessionClient & { connect(): Promise<void> };
+      };
+      const client = createClient({ url: process.env.REDIS_URL });
+      void client.connect();
+      return new RedisWalletSessionStore(client);
+    } catch {
+      // Fall through to memory store.
+    }
+  }
+
+  if (kind === "postgres" && process.env.DATABASE_URL) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { Pool } = require("pg") as {
+        Pool: new (opts: { connectionString: string }) => {
+          query(sql: string, params: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+        };
+      };
+      const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+      return new PostgresWalletSessionStore((sql, params) => pool.query(sql, params));
+    } catch {
+      // Fall through to memory store.
+    }
+  }
+
+  return new MemoryWalletSessionStore();
+}
+
+export function getWalletSessionStore(): WalletSessionStore {
+  const g = globalThis as WalletSessionGlobal;
+  g.__cryptaraWalletSessionStore ??= createWalletSessionStore();
+  return g.__cryptaraWalletSessionStore;
+}
+
+export function setWalletSessionStore(store?: WalletSessionStore): void {
+  const g = globalThis as WalletSessionGlobal;
+  g.__cryptaraWalletSessionStore = store;
+}
+
+function registerNonce(nonce: string, entry: NonceEntry): void {
+  registerNonceSync(nonce, entry);
+  const store = getWalletSessionStore();
+  if (!(store instanceof MemoryWalletSessionStore)) {
+    void store.registerNonce(nonce, entry).catch(() => undefined);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +617,38 @@ export function decodeWalletCookie(value: string | null | undefined): string | u
   const tokenKey = `${wallet}:${signature}`;
   if (getRevokedSessions().has(tokenKey)) return undefined;
 
-  return normalizeWallet(wallet);
+  const normalized = normalizeWallet(wallet);
+  if (!normalized) return undefined;
+  if (getRevokedWallets().has(normalized)) return undefined;
+
+  return normalized;
+}
+
+/**
+ * Distributed-aware async variant of `decodeWalletCookie` that also checks
+ * the configured `WalletSessionStore` (Redis/Upstash/Postgres) for token
+ * and wallet-level revocations.
+ */
+export async function decodeWalletCookieAsync(
+  value: string | null | undefined,
+): Promise<string | undefined> {
+  const localWallet = decodeWalletCookie(value);
+  if (!localWallet || !value) return undefined;
+
+  const store = getWalletSessionStore();
+  if (store instanceof MemoryWalletSessionStore) {
+    return localWallet;
+  }
+
+  const [, wallet, signature] = value.split(":");
+  const tokenKey = `${wallet}:${signature}`;
+  const [tokenRevoked, walletRevoked] = await Promise.all([
+    store.isTokenRevoked(tokenKey),
+    store.isWalletRevoked(localWallet),
+  ]);
+  if (tokenRevoked || walletRevoked) return undefined;
+
+  return localWallet;
 }
 
 /**
@@ -265,9 +674,43 @@ export function revokeWalletSession(cookieValue: string, reason = "explicit_revo
   const expiresAt = Date.now() + WALLET_SESSION_TTL_SECONDS * 1000;
   getRevokedSessions().set(tokenKey, { expiresAt });
 
+  const store = getWalletSessionStore();
+  if (!(store instanceof MemoryWalletSessionStore)) {
+    void store.revokeToken(tokenKey, expiresAt).catch(() => undefined);
+  }
+
   // Redacted audit log — wallet is hashed, raw value is never logged.
   const walletHash = crypto.createHash("sha256").update(wallet).digest("hex").slice(0, 12);
   console.info(`[walletSession] revoke wallet=sha256:${walletHash}... reason=${reason} at=${new Date().toISOString()}`);
+}
+
+/**
+ * Issue #233: Revoke all active sessions for a wallet address (e.g. on
+ * privacy erasure) and emit a structured revocation audit log.
+ */
+export async function revokeWalletSessionsForAddress(
+  walletAddress: string,
+  reason = "privacy_erasure",
+): Promise<void> {
+  const normalized = normalizeWallet(walletAddress);
+  if (!normalized) return;
+
+  pruneExpiredRevocations();
+  const expiresAt = Date.now() + WALLET_SESSION_TTL_SECONDS * 1000;
+  getRevokedWallets().set(normalized, { expiresAt });
+
+  const store = getWalletSessionStore();
+  await store.revokeWallet(normalized, expiresAt);
+
+  const walletHash = crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 12);
+  console.info(
+    JSON.stringify({
+      event: "wallet_session_revoked_for_wallet",
+      walletHash: `sha256:${walletHash}`,
+      reason,
+      revokedAt: new Date().toISOString(),
+    }),
+  );
 }
 
 function rawHex(byteLength: number): string {
@@ -412,11 +855,37 @@ export function readRawSessionCookieValue(request: Request | NextRequest): strin
   return undefined;
 }
 
+export async function readWalletSessionCookieAsync(
+  request: Request | NextRequest,
+): Promise<string | undefined> {
+  const raw = readRawSessionCookieValue(request);
+  if (!raw) return undefined;
+  try {
+    return await decodeWalletCookieAsync(decodeURIComponent(raw));
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveWalletSession(
   request: Request | NextRequest,
   options: { suppliedWallet?: string | null } = {},
 ): WalletSessionResolution {
   const sessionWallet = readWalletSessionCookie(request);
+
+  if (!sessionWallet) return { response: forbidden("missing") };
+  if (options.suppliedWallet && normalizeWallet(options.suppliedWallet) !== sessionWallet) {
+    return { response: forbidden("mismatch") };
+  }
+
+  return { wallet: sessionWallet };
+}
+
+export async function resolveWalletSessionAsync(
+  request: Request | NextRequest,
+  options: { suppliedWallet?: string | null } = {},
+): Promise<WalletSessionResolution> {
+  const sessionWallet = await readWalletSessionCookieAsync(request);
 
   if (!sessionWallet) return { response: forbidden("missing") };
   if (options.suppliedWallet && normalizeWallet(options.suppliedWallet) !== sessionWallet) {
@@ -608,8 +1077,13 @@ export async function verifyWalletChallenge(input: {
 
   const network = input.network || input.challenge.network || (input.family === "stellar" ? STELLAR_FALLBACK_PASSPHRASE : "");
 
-  // Issue #36: atomic nonce consume — fails if already used or expired.
-  const consumed = consumeNonce(input.challenge.nonce, claimWallet, input.family, network);
+  // Issue #36 & #233: atomic nonce consume — fails if already used or expired.
+  const consumed = await getWalletSessionStore().consumeNonce(
+    input.challenge.nonce,
+    claimWallet,
+    input.family,
+    network,
+  );
   if (!consumed) {
     return { ok: false, error: "nonce_already_used" };
   }

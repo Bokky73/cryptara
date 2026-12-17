@@ -1,8 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withCacheHeaders } from "@/server/cache/strategy";
-import { checkRateLimitProfile } from "@/server/security/rateLimit";
-import { resolveWalletSession } from "@/server/security/walletSession";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
+import { routeGuard } from "@/server/security/authz";
+import { resolveWalletSessionAsync } from "@/server/security/walletSession";
 import {
   chainFamilySchema,
   networkSchema,
@@ -41,6 +43,12 @@ const quietHoursSchema = z.object({
   timeZone: z.string().min(1).max(64).default("UTC"),
 });
 
+const querySchema = z.object({
+  walletAddress: z.string().min(1).optional(),
+  chainFamily: chainFamilySchema.optional(),
+  network: networkSchema.optional(),
+});
+
 const preferencesPatchSchema = z.object({
   walletAddress: z.string().min(1),
   chainFamily: chainFamilySchema.optional(),
@@ -57,84 +65,91 @@ function resolveScope(wallet: string, chainFamily?: string, network?: string) {
   return { chainFamily: family as "evm" | "stellar", network: net, walletAddress: wallet };
 }
 
-export async function GET(request: NextRequest) {
-  const rateLimited = checkRateLimitProfile(request, "alertRead");
-  if (rateLimited) return rateLimited;
+export const GET = withApiHandler(
+  {
+    querySchema,
+    rateLimit: "alertRead",
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "alerts.preferences.get",
+  },
+  async ({ request, query }) => {
+    const session = await resolveWalletSessionAsync(request, {
+      suppliedWallet: query.walletAddress,
+    });
+    if (session.response) return session.response;
+    const wallet = session.wallet!;
 
-  const url = new URL(request.url);
-  const session = resolveWalletSession(request, {
-    suppliedWallet: url.searchParams.get("walletAddress"),
-  });
-  if (session.response) return session.response;
-  const wallet = session.wallet!;
+    const scope = resolveScope(wallet, query.chainFamily, query.network);
+    const existing = await getNotificationPreferences(scope);
 
-  const scope = resolveScope(wallet, url.searchParams.get("chainFamily") ?? undefined, url.searchParams.get("network") ?? undefined);
-  const existing = await getNotificationPreferences(scope);
+    const preferences: NotificationPreferences =
+      existing ?? defaultNotificationPreferences({ walletAddress: wallet, chainFamily: scope.chainFamily, network: scope.network });
 
-  const preferences: NotificationPreferences =
-    existing ?? defaultNotificationPreferences({ walletAddress: wallet, chainFamily: scope.chainFamily, network: scope.network });
+    return withCacheHeaders(NextResponse.json(preferences), "alerts");
+  },
+);
 
-  return withCacheHeaders(NextResponse.json(preferences), "alerts");
-}
+export const PUT = withApiHandler(
+  {
+    schema: preferencesPatchSchema,
+    rateLimit: "alertRuleWrite",
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "alerts.preferences.put",
+  },
+  async ({ request, body }) => {
+    const session = await resolveWalletSessionAsync(request, { suppliedWallet: body.walletAddress });
+    if (session.response) return session.response;
+    const wallet = session.wallet!;
 
-export async function PUT(request: NextRequest) {
-  const rateLimited = checkRateLimitProfile(request, "alertRuleWrite");
-  if (rateLimited) return rateLimited;
+    if (!validateChainScopedWallet({
+      walletAddress: body.walletAddress,
+      chainFamily: body.chainFamily,
+      network: body.network,
+    })) {
+      return jsonError({
+        code: "validation_error",
+        message: "wallet does not match the requested chain scope",
+        status: 400,
+      });
+    }
 
-  const body = await request.json().catch(() => ({}));
-  const parsed = preferencesPatchSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
-  }
+    const scope = resolveScope(wallet, body.chainFamily, body.network);
+    const base = await getNotificationPreferences(scope);
+    const defaults = defaultNotificationPreferences({
+      walletAddress: wallet,
+      chainFamily: scope.chainFamily,
+      network: scope.network,
+    });
 
-  if (!validateChainScopedWallet({
-    walletAddress: parsed.data.walletAddress,
-    chainFamily: parsed.data.chainFamily,
-    network: parsed.data.network,
-  })) {
-    return NextResponse.json({ error: "wallet does not match the requested chain scope" }, { status: 400 });
-  }
+    const mergedChannels = { ...defaults.channels };
+    for (const channel of ALERT_CHANNELS) {
+      const patch = body.channels?.[channel];
+      if (!patch) continue;
+      mergedChannels[channel] = {
+        ...mergedChannels[channel],
+        ...patch,
+        categories: patch.categories ?? mergedChannels[channel].categories,
+      };
+    }
 
-  const session = resolveWalletSession(request, { suppliedWallet: parsed.data.walletAddress });
-  if (session.response) return session.response;
-  const wallet = session.wallet!;
-
-  const scope = resolveScope(wallet, parsed.data.chainFamily, parsed.data.network);
-  const base = await getNotificationPreferences(scope);
-  const defaults = defaultNotificationPreferences({
-    walletAddress: wallet,
-    chainFamily: scope.chainFamily,
-    network: scope.network,
-  });
-
-  const mergedChannels = { ...defaults.channels };
-  for (const channel of ALERT_CHANNELS) {
-    const patch = parsed.data.channels?.[channel];
-    if (!patch) continue;
-    mergedChannels[channel] = {
-      ...mergedChannels[channel],
-      ...patch,
-      categories: patch.categories ?? mergedChannels[channel].categories,
+    const merged: NotificationPreferences = {
+      id: base?.id,
+      walletAddress: wallet,
+      chainFamily: scope.chainFamily,
+      network: scope.network,
+      channels: mergedChannels,
+      quietHours: {
+        ...defaults.quietHours,
+        ...(base?.quietHours ?? {}),
+        ...body.quietHours,
+      },
+      digestCadence: body.digestCadence ?? base?.digestCadence ?? defaults.digestCadence,
+      dedupeWindowMinutes: body.dedupeWindowMinutes ?? base?.dedupeWindowMinutes ?? defaults.dedupeWindowMinutes,
+      updatedAt: new Date().toISOString(),
     };
-  }
 
-  const merged: NotificationPreferences = {
-    id: base?.id,
-    walletAddress: wallet,
-    chainFamily: scope.chainFamily,
-    network: scope.network,
-    channels: mergedChannels,
-    quietHours: {
-      ...defaults.quietHours,
-      ...(base?.quietHours ?? {}),
-      ...parsed.data.quietHours,
-    },
-    digestCadence: parsed.data.digestCadence ?? base?.digestCadence ?? defaults.digestCadence,
-    dedupeWindowMinutes: parsed.data.dedupeWindowMinutes ?? base?.dedupeWindowMinutes ?? defaults.dedupeWindowMinutes,
-    updatedAt: new Date().toISOString(),
-  };
+    const saved = await upsertNotificationPreferences(merged);
 
-  const saved = await upsertNotificationPreferences(merged);
-
-  return withCacheHeaders(NextResponse.json(saved), "alerts");
-}
+    return withCacheHeaders(NextResponse.json(saved), "alerts");
+  },
+);

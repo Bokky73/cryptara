@@ -56,15 +56,24 @@ function resolveRateLimitOptions(rateLimit: string | RateLimitOptions): RateLimi
 export function withApiHandler<TBody = unknown, TQuery = unknown>(
   config: RouteApiHandlerConfig<TBody, TQuery>,
   handler: ContextHandler<TBody, TQuery>,
-): (request: NextRequest, context?: { params?: Record<string, string> }) => Promise<Response>;
+): (
+  request: NextRequest,
+  context?: { params?: Record<string, string> | Promise<Record<string, string>> },
+) => Promise<Response>;
 export function withApiHandler<TBody = unknown, TQuery = unknown>(
   config: RouteApiHandlerConfig<TBody, TQuery>,
   handler: RequestHandler<TBody, TQuery>,
-): (request: NextRequest, context?: { params?: Record<string, string> }) => Promise<Response>;
+): (
+  request: NextRequest,
+  context?: { params?: Record<string, string> | Promise<Record<string, string>> },
+) => Promise<Response>;
 export function withApiHandler<TBody = unknown, TQuery = unknown>(
   config: RouteApiHandlerConfig<TBody, TQuery>,
   handler: ContextHandler<TBody, TQuery> | RequestHandler<TBody, TQuery>,
-): (request: NextRequest, context?: { params?: Record<string, string> }) => Promise<Response> {
+): (
+  request: NextRequest,
+  context?: { params?: Record<string, string> | Promise<Record<string, string>> },
+) => Promise<Response> {
   const schemaPair =
     config.schema && "body" in config.schema ? (config.schema as SchemaPair<TBody, TQuery>) : undefined;
   const bodySchema = schemaPair ? schemaPair.body : (config.schema as ZodType<TBody> | undefined);

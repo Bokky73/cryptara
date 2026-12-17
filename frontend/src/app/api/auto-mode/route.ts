@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AUTO_MODE_POLICY_SCHEMA_VERSION } from "@/server/autoMode/policy";
 import {
@@ -6,8 +6,10 @@ import {
   saveAutoModePolicy,
 } from "@/server/autoMode/storage";
 import { withCacheHeaders } from "@/server/cache/strategy";
-import { checkRateLimitProfile } from "@/server/security/rateLimit";
-import { resolveWalletSession } from "@/server/security/walletSession";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
+import { routeGuard } from "@/server/security/authz";
+import { resolveWalletSessionAsync } from "@/server/security/walletSession";
 
 const stopConditionsSchema = z.object({
   stopLossPercent: z.number().positive().max(100),
@@ -31,6 +33,10 @@ const policySchema = z.object({
   stopConditions: stopConditionsSchema,
 });
 
+const querySchema = z.object({
+  walletAddress: z.string().trim().min(1).max(120).optional(),
+});
+
 const updateSchema = z.object({
   walletAddress: z.string().trim().min(1).max(120),
   policy: policySchema,
@@ -39,65 +45,72 @@ const updateSchema = z.object({
   confirmExpansion: z.boolean().optional().default(false),
 });
 
-export function GET(request: NextRequest) {
-  const rateLimited = checkRateLimitProfile(request, "alertRead");
-  if (rateLimited) return rateLimited;
-
-  const suppliedWallet = request.nextUrl.searchParams.get("walletAddress");
-  const session = resolveWalletSession(request, { suppliedWallet });
-  if (session.response) return session.response;
-
-  return withCacheHeaders(
-    NextResponse.json(getAutoModeSnapshot(session.wallet!)),
-    "rules",
-  );
-}
-export async function PUT(request: NextRequest) {
-  const rateLimited = checkRateLimitProfile(request, "alertRuleWrite");
-  if (rateLimited) return rateLimited;
-
-  const body = await request.json().catch(() => ({}));
-  const parsed = updateSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "invalid_auto_mode_policy", detail: parsed.error.flatten() },
-      { status: 400 },
-    );
-  }
-
-  const session = resolveWalletSession(request, {
-    suppliedWallet: parsed.data.walletAddress,
-  });
-  if (session.response) return session.response;
-
-  try {
-    const result = saveAutoModePolicy({
-      walletAddress: session.wallet!,
-      policy: parsed.data.policy,
-      requestedEnabled: parsed.data.requestedEnabled,
-      explanationAccepted: parsed.data.explanationAccepted,
-      expansionConfirmed: parsed.data.confirmExpansion,
+export const GET = withApiHandler(
+  {
+    querySchema,
+    rateLimit: "alertRead",
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "auto-mode.get",
+  },
+  async ({ request, query }) => {
+    const session = await resolveWalletSessionAsync(request, {
+      suppliedWallet: query.walletAddress,
     });
-
-    if (!result.saved) {
-      return NextResponse.json(
-        {
-          error: "policy_expansion_confirmation_required",
-          expansionReasons: result.expansion.reasons,
-          detail:
-            "This change expands auto-mode authority. Review the changes and explicitly confirm before saving; a new wallet authorization will still be required.",
-        },
-        { status: 409 },
-      );
-    }
+    if (session.response) return session.response;
 
     return withCacheHeaders(
       NextResponse.json(getAutoModeSnapshot(session.wallet!)),
       "rules",
     );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "auto_mode_policy_update_failed";
-    const status = message === "policy_wallet_mismatch" ? 403 : 400;
-    return NextResponse.json({ error: message }, { status });
-  }
-}
+  },
+);
+
+export const PUT = withApiHandler(
+  {
+    schema: updateSchema,
+    rateLimit: "alertRuleWrite",
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "auto-mode.put",
+  },
+  async ({ request, body }) => {
+    const session = await resolveWalletSessionAsync(request, {
+      suppliedWallet: body.walletAddress,
+    });
+    if (session.response) return session.response;
+
+    try {
+      const result = saveAutoModePolicy({
+        walletAddress: session.wallet!,
+        policy: body.policy,
+        requestedEnabled: body.requestedEnabled,
+        explanationAccepted: body.explanationAccepted,
+        expansionConfirmed: body.confirmExpansion,
+      });
+
+      if (!result.saved) {
+        return NextResponse.json(
+          {
+            error: "policy_expansion_confirmation_required",
+            expansionReasons: result.expansion.reasons,
+            detail:
+              "This change expands auto-mode authority. Review the changes and explicitly confirm before saving; a new wallet authorization will still be required.",
+          },
+          { status: 409 },
+        );
+      }
+
+      return withCacheHeaders(
+        NextResponse.json(getAutoModeSnapshot(session.wallet!)),
+        "rules",
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "auto_mode_policy_update_failed";
+      const status = message === "policy_wallet_mismatch" ? 403 : 400;
+      return jsonError({
+        code: status === 403 ? "auth_error" : "validation_error",
+        message,
+        status,
+      });
+    }
+  },
+);

@@ -35,6 +35,7 @@ export const decisionBodySchema = z.object({
 export const POST = withApiHandler(
   {
     schema: decisionBodySchema,
+    rateLimit: "writeSensitive",
     maxBodyBytes: 64 * 1024,
   },
   async ({ data }) => {

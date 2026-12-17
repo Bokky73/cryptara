@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withCacheHeaders } from "@/server/cache/strategy";
-import { checkRateLimitProfile } from "@/server/security/rateLimit";
-import { resolveWalletSession } from "@/server/security/walletSession";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
+import { routeGuard } from "@/server/security/authz";
+import { resolveWalletSessionAsync } from "@/server/security/walletSession";
 import { updateAlert, getAlert, createAlertDelivery, updateAlertDelivery } from "@/server/storage";
 import { buildSanitizedAlertPayload } from "@/server/observability/alertSanitize";
 
@@ -14,52 +16,61 @@ const bodySchema = z
   })
   .passthrough();
 
-export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
-  const rateLimited = checkRateLimitProfile(request as unknown as import("next/server").NextRequest, "alertAcknowledge");
-  if (rateLimited) return rateLimited;
+export const POST = withApiHandler(
+  {
+    schema: bodySchema,
+    rateLimit: "alertAcknowledge",
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "alerts.acknowledge",
+  },
+  async ({ request, body, params }) => {
+    const session = await resolveWalletSessionAsync(request, {
+      suppliedWallet: body.walletAddress,
+    });
+    if (session.response) return session.response;
+    const wallet = session.wallet!;
 
-  const params = await context.params;
-  const body = await request.json().catch(() => ({}));
-  const parsed = bodySchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
-  }
+    const anyAlert = await getAlert(params.id);
+    if (!anyAlert) {
+      return jsonError({ code: "not_found", message: "alert not found", status: 404 });
+    }
+    if (anyAlert.walletAddress.toLowerCase() !== wallet.toLowerCase()) {
+      return jsonError({
+        code: "auth_error",
+        message: "Alert does not belong to the active wallet session.",
+        status: 403,
+      });
+    }
 
-  const session = resolveWalletSession(request as unknown as import("next/server").NextRequest, {
-    suppliedWallet: parsed.data.walletAddress,
-  });
-  if (session.response) return session.response;
-  const wallet = session.wallet!;
+    const alert = anyAlert;
+    if (alert.status === "acknowledged") {
+      return withCacheHeaders(NextResponse.json(alert), "alerts");
+    }
+    if (alert.status === "recovered") {
+      return withCacheHeaders(
+        jsonError({ code: "validation_error", message: "Alert already recovered", status: 409 }),
+        "alerts",
+      );
+    }
 
-  const alert = await getAlert(params.id, wallet);
-  if (!alert) {
-    return NextResponse.json({ error: "alert not found for wallet" }, { status: 404 });
-  }
+    const acknowledgedAt = new Date().toISOString();
+    const updated = await updateAlert(alert.id, wallet, { status: "acknowledged", acknowledgedAt });
+    if (!updated) {
+      return jsonError({ code: "internal_error", message: "alert could not be updated", status: 500 });
+    }
 
-  if (alert.status === "acknowledged") {
-    return withCacheHeaders(NextResponse.json(alert), "alerts");
-  }
-  if (alert.status === "recovered") {
-    return withCacheHeaders(NextResponse.json({ error: "Alert already recovered" }, { status: 409 }), "alerts");
-  }
+    const sanitized = buildSanitizedAlertPayload(updated, undefined, { walletAddressHint: wallet });
+    const delivery = await createAlertDelivery({
+      alertId: updated.id,
+      walletAddress: wallet,
+      channel: "in_app",
+      status: "delivered",
+      sanitizedPayload: { ...sanitized, summary: `Acknowledged: ${sanitized.summary}` },
+      attemptCount: 1,
+      sentAt: acknowledgedAt,
+    });
+    await updateAlertDelivery(delivery.id, wallet, { sentAt: acknowledgedAt });
 
-  const acknowledgedAt = new Date().toISOString();
-  const updated = await updateAlert(alert.id, wallet, { status: "acknowledged", acknowledgedAt });
-  if (!updated) {
-    return NextResponse.json({ error: "alert could not be updated" }, { status: 500 });
-  }
-
-  const sanitized = buildSanitizedAlertPayload(updated, undefined, { walletAddressHint: wallet });
-  const delivery = await createAlertDelivery({
-    alertId: updated.id,
-    walletAddress: wallet,
-    channel: "in_app",
-    status: "delivered",
-    sanitizedPayload: { ...sanitized, summary: `Acknowledged: ${sanitized.summary}` },
-    attemptCount: 1,
-    sentAt: acknowledgedAt,
-  });
-  await updateAlertDelivery(delivery.id, wallet, { sentAt: acknowledgedAt });
-
-  return withCacheHeaders(NextResponse.json(updated), "alerts");
-}
+    return withCacheHeaders(NextResponse.json(updated), "alerts");
+  },
+);
