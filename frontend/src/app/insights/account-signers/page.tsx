@@ -1,12 +1,12 @@
-import { AppShell } from "@/components/AppShell";
+import { InsightPageShell } from "@/components/research/shared/InsightPageShell";
 import { AccountSignersWorkbench } from "@/components/research/account-signers/AccountSignersWorkbench";
 
 export const metadata = { title: "Account signer thresholds | Cryptara" };
 
 export default function Page() {
   return (
-    <AppShell>
+    <InsightPageShell id="account-signers">
       <AccountSignersWorkbench />
-    </AppShell>
+    </InsightPageShell>
   );
 }

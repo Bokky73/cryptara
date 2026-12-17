@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAccount, useWalletClient } from "wagmi";
+import { useAccount, useChainId, useWalletClient } from "wagmi";
 import { useStellarWallet } from "@/providers/StellarWalletProvider";
 import type {
   EIP712Domain,
@@ -29,22 +29,49 @@ import {
   type VerifyStellarEnvelopeInput,
   type StellarEnvelopeInspection,
 } from "@/lib/signing/previewVerification";
+import {
+  buildEip712SigningDomain,
+  CRYPTARA_INTENT_DOMAIN_NAME,
+  CRYPTARA_POLICY_DOMAIN_NAME,
+  CRYPTARA_POLICY_V2_VERSION,
+} from "@/lib/contracts";
 import { resolveEvmChainId } from "@/lib/evm/config";
 import { getStellarNetwork, normalizeStellarNetworkId } from "@/lib/stellar/config";
 
-const DEFAULT_POLICY_DOMAIN: EIP712Domain = {
-  name: "CryptaraPolicy",
-  version: "1",
-  chainId: 48816,
-  verifyingContract: "0x0000000000000000000000000000000000000000",
-};
+function resolveSigningDomain(
+  kind: "policy" | "intent",
+  activeChainId: number | undefined,
+  accountChainId: number | undefined,
+  domainOverrides?: Partial<EIP712Domain>,
+  expectation?: SigningDomainExpectation,
+): EIP712Domain {
+  const walletChainId = accountChainId ?? activeChainId;
+  const resolvedChainId = domainOverrides?.chainId ?? walletChainId;
 
-const DEFAULT_INTENT_DOMAIN: EIP712Domain = {
-  name: "CryptaraExecutionIntent",
-  version: "1",
-  chainId: 48816,
-  verifyingContract: "0x0000000000000000000000000000000000000000",
-};
+  if (
+    domainOverrides?.chainId !== undefined &&
+    walletChainId !== undefined &&
+    domainOverrides.chainId !== walletChainId
+  ) {
+    throw new SigningVerificationError([{
+      code: "network_mismatch",
+      field: "domain.chainId",
+      message: `Signing domain chain ID ${domainOverrides.chainId} does not match active wallet chain ID ${walletChainId}.`,
+      blocking: true,
+      refreshRequired: true,
+    }]);
+  }
+
+  const domain = buildEip712SigningDomain({
+    name: domainOverrides?.name ?? (kind === "policy" ? CRYPTARA_POLICY_DOMAIN_NAME : CRYPTARA_INTENT_DOMAIN_NAME),
+    version: domainOverrides?.version ?? CRYPTARA_POLICY_V2_VERSION,
+    chainId: resolvedChainId,
+    verifyingContract: domainOverrides?.verifyingContract,
+  });
+
+  assertDomainNetwork(domain, expectation);
+  return domain;
+}
 
 function assertVerdict(verdict: SigningVerificationResult): void {
   if (!verdict.ok) throw new SigningVerificationError(verdict.issues);
@@ -194,7 +221,8 @@ function assertDomainNetwork(domain: EIP712Domain, expectation?: SigningDomainEx
 }
 
 export function useEvmSigning() {
-  const { address, chainId } = useAccount();
+  const { address, chainId: accountChainId } = useAccount();
+  const activeChainId = useChainId();
   const { data: walletClient } = useWalletClient();
 
   const verifyPayload = useCallback(
@@ -215,12 +243,7 @@ export function useEvmSigning() {
     ): Promise<SignedPolicy> => {
       if (!walletClient || !address) throw new Error("Connect an EVM wallet first.");
 
-      const domain: EIP712Domain = {
-        ...DEFAULT_POLICY_DOMAIN,
-        ...domainOverrides,
-        chainId: domainOverrides?.chainId ?? chainId ?? DEFAULT_POLICY_DOMAIN.chainId,
-      };
-      assertDomainNetwork(domain, expectation);
+      const domain = resolveSigningDomain("policy", activeChainId, accountChainId, domainOverrides, expectation);
 
       const nonce = Math.floor(Date.now() * 1000);
       const expiry = Math.floor(Date.now() / 1000) + 86400 * 30;
@@ -250,7 +273,7 @@ export function useEvmSigning() {
         policyHash,
       };
     },
-    [walletClient, address, chainId],
+    [walletClient, address, activeChainId, accountChainId],
   );
 
   const signExecutionIntent = useCallback(
@@ -261,12 +284,7 @@ export function useEvmSigning() {
     ): Promise<ExecutionIntent> => {
       if (!walletClient || !address) throw new Error("Connect an EVM wallet first.");
 
-      const domain: EIP712Domain = {
-        ...DEFAULT_INTENT_DOMAIN,
-        ...domainOverrides,
-        chainId: domainOverrides?.chainId ?? chainId ?? DEFAULT_INTENT_DOMAIN.chainId,
-      };
-      assertDomainNetwork(domain, expectation);
+      const domain = resolveSigningDomain("intent", activeChainId, accountChainId, domainOverrides, expectation);
 
       const nonce = Math.floor(Date.now() * 1000);
       const expiry = Math.floor(Date.now() / 1000) + 3600;
@@ -296,7 +314,7 @@ export function useEvmSigning() {
         intentHash,
       };
     },
-    [walletClient, address, chainId],
+    [walletClient, address, activeChainId, accountChainId],
   );
 
   /** Verify first, then ask the wallet to sign the exact prepared calldata. */

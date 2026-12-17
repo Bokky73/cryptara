@@ -13,6 +13,7 @@ export function isE2eTestMode() {
 }
 
 export function readE2eWalletOverride(): E2eWalletOverride | null {
+  if (process.env.NODE_ENV === "production") return null;
   if (typeof window === "undefined") return null;
 
   const candidate = window.__GR_E2E_WALLET__;

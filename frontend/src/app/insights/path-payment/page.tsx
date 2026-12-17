@@ -1,12 +1,12 @@
-import { AppShell } from "@/components/AppShell";
+import { InsightPageShell } from "@/components/research/shared/InsightPageShell";
 import { PathPaymentInspector } from "@/components/research/path-payment/PathPaymentInspector";
 
 export const metadata = { title: "Path-payment inspector | Cryptara" };
 
 export default function Page() {
   return (
-    <AppShell>
+    <InsightPageShell id="path-payment">
       <PathPaymentInspector />
-    </AppShell>
+    </InsightPageShell>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { z } from "zod";
 import type { TransactionRecord } from "@/server/types";
 
 /** Lifecycle statuses that will never change — polling stops once all visible
@@ -23,9 +24,53 @@ function nextInterval(attempt: number): number {
   return Math.min(3_000 * 2 ** attempt, 12_000);
 }
 
+const transactionRecordSchema = z
+  .object({
+    hash: z.string(),
+    lifecycleStatus: z.string(),
+  })
+  .passthrough();
+
+const transactionListSchema = z.array(transactionRecordSchema);
+
+const transactionEnvelopeSchema = z.union([
+  transactionListSchema,
+  z.object({ items: transactionListSchema }).passthrough(),
+  z.object({ data: transactionListSchema }).passthrough(),
+  z.object({ data: z.object({ items: transactionListSchema }).passthrough() }).passthrough(),
+]);
+
+export function parseTransactionsResponse(payload: unknown): TransactionRecord[] {
+  const parsed = transactionEnvelopeSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new Error("Invalid transactions response payload.");
+  }
+
+  const value = parsed.data;
+  if (Array.isArray(value)) {
+    return value as unknown as TransactionRecord[];
+  }
+  if ("items" in value) {
+    return value.items as unknown as TransactionRecord[];
+  }
+  if (Array.isArray(value.data)) {
+    return value.data as unknown as TransactionRecord[];
+  }
+  return value.data.items as unknown as TransactionRecord[];
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
 type Options = {
   /** Wallet address forwarded to the API as a filter. */
   walletAddress?: string;
+  /** Network identifier; changing it resets terminal state and polls immediately. */
+  network?: string;
   /** Called with fresh records whenever a poll succeeds. */
   onUpdate: (records: TransactionRecord[]) => void;
   /** Maximum number of consecutive fetch failures before the hook gives up. */
@@ -50,7 +95,7 @@ type PollerState = {
  * the parent can call to trigger an immediate re-fetch (e.g. after a new
  * transaction is submitted).
  */
-export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: Options): PollerState & {
+export function usePendingTxPoller({ walletAddress, network, onUpdate, maxErrors = 5 }: Options): PollerState & {
   invalidate: () => void;
 } {
   const [state, setState] = useState<PollerState>({ fetching: false, error: null });
@@ -61,8 +106,11 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
   const errorCountRef = useRef(0);
   const allTerminalRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const onUpdateRef = useRef(onUpdate);
   const walletRef = useRef(walletAddress);
+  const networkRef = useRef(network);
 
   // Keep refs in sync with props on each render.
   useEffect(() => {
@@ -71,25 +119,48 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
   useEffect(() => {
     walletRef.current = walletAddress;
   }, [walletAddress]);
+  useEffect(() => {
+    networkRef.current = network;
+  }, [network]);
 
-  const fetchNow = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchNow = useCallback(async (effectSignal?: AbortSignal) => {
+    if (!mountedRef.current || effectSignal?.aborted) return;
     if (allTerminalRef.current) return;
     if (document.visibilityState === "hidden") return;
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const onEffectAbort = () => controller.abort();
+    effectSignal?.addEventListener("abort", onEffectAbort, { once: true });
 
     setState((prev) => ({ ...prev, fetching: true }));
 
     const params = new URLSearchParams();
     if (walletRef.current) params.set("walletAddress", walletRef.current);
+    if (networkRef.current) params.set("network", networkRef.current);
 
     try {
       const res = await fetch(`/api/transactions?${params.toString()}`, {
         credentials: "same-origin",
         headers: { "Cache-Control": "no-store" },
+        signal: controller.signal,
       });
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-      const records: TransactionRecord[] = await res.json();
+      const json: unknown = await res.json();
+      if (!mountedRef.current || controller.signal.aborted) return;
+
+      const records = parseTransactionsResponse(json);
       onUpdateRef.current(records);
 
       errorCountRef.current = 0;
@@ -103,6 +174,9 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
 
       setState({ fetching: false, error: null });
     } catch (err) {
+      if (!mountedRef.current || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       errorCountRef.current += 1;
       const message = err instanceof Error ? err.message : "Polling failed.";
       setState({ fetching: false, error: message });
@@ -112,12 +186,19 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
         allTerminalRef.current = true;
         return;
       }
+    } finally {
+      effectSignal?.removeEventListener("abort", onEffectAbort);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
+
+    if (!mountedRef.current || controller.signal.aborted) return;
 
     // Schedule next tick with backoff.
     const delay = nextInterval(attemptRef.current);
     attemptRef.current = Math.min(attemptRef.current + 1, 2); // cap exponent at 2 (12 s)
-    timerRef.current = setTimeout(() => void fetchNow(), delay);
+    timerRef.current = setTimeout(() => void fetchNow(effectSignal), delay);
   }, [maxErrors]);
 
   // Resume polling when the tab becomes visible again.
@@ -134,13 +215,30 @@ export function usePendingTxPoller({ walletAddress, onUpdate, maxErrors = 5 }: O
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, [fetchNow]);
 
-  // Kick off the first fetch on mount.
+  // Kick off polling on mount and reset/poll immediately when wallet or network changes.
   useEffect(() => {
-    void fetchNow();
+    const controller = new AbortController();
+    walletRef.current = walletAddress;
+    networkRef.current = network;
+    allTerminalRef.current = false;
+    attemptRef.current = 0;
+    errorCountRef.current = 0;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+
+    void fetchNow(controller.signal);
+
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      controller.abort();
+      abortControllerRef.current?.abort();
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
     };
-  }, [fetchNow]);
+  }, [fetchNow, walletAddress, network]);
 
   const invalidate = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);

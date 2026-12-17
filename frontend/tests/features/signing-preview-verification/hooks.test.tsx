@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("wagmi", () => ({
   useAccount: () => ({ address: mocks.evmAddress, chainId: 48816 }),
+  useChainId: () => 48816,
   useWalletClient: () => ({
     data: {
       account: mocks.evmAddress,

@@ -1,3 +1,4 @@
+import { InsightPageShell } from "@/components/research/shared/InsightPageShell";
 import { AccountLineageWorkspace } from "@/components/research/account-lineage/AccountLineageWorkspace";
 
 export const dynamic = "force-dynamic";
@@ -5,10 +6,12 @@ export const metadata = { title: "Account lineage", description: "Who created a 
 
 export default function AccountLineagePage() {
   return (
-    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-8 px-4 py-10">
-      <h1 className="text-3xl font-semibold">Account lineage</h1>
-      <p className="max-w-3xl text-sm text-muted">Creation hops and early funding. This does not identify people.</p>
+    <InsightPageShell
+      id="account-lineage"
+      title="Account lineage"
+      description="Creation hops and early funding. This does not identify people."
+    >
       <AccountLineageWorkspace />
-    </main>
+    </InsightPageShell>
   );
 }

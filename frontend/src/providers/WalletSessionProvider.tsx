@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useAccount } from "wagmi";
 import { useStellarWallet } from "@/providers/StellarWalletProvider";
 import { readE2eWalletOverride } from "@/lib/e2e/browserWallet";
@@ -87,7 +88,10 @@ function buildWalletSession(
     evm,
   } as const;
 
-  const e2eWallet = readE2eWalletOverride();
+  const e2eWallet =
+    process.env.NEXT_PUBLIC_E2E_MODE === "true" && process.env.NODE_ENV !== "production"
+      ? readE2eWalletOverride()
+      : null;
   if (!e2eWallet) return session;
 
   if (e2eWallet.family === "evm") {
@@ -156,6 +160,7 @@ function isSameIdentity(left: ActiveIdentity, right: ActiveIdentity) {
  * when useWalletSession decides whether to challenge the new identity.
  */
 function useSessionInvalidation(session: WalletSessionState) {
+  const queryClient = useContext(QueryClientContext);
   const { evm, stellar } = session;
   const previousEvm = useRef<string | undefined>(undefined);
   const previousStellar = useRef<string | undefined>(undefined);
@@ -175,8 +180,12 @@ function useSessionInvalidation(session: WalletSessionState) {
 
     clearWalletData(previous);
     clearX402Receipts();
+    if (queryClient) {
+      void queryClient.cancelQueries();
+      queryClient.clear();
+    }
     if (!evmAddress) clearSelectedFamily("evm");
-  }, [evmAddress, evmSettling]);
+  }, [evmAddress, evmSettling, queryClient]);
 
   useLayoutEffect(() => {
     const previous = previousStellar.current;
@@ -184,10 +193,14 @@ function useSessionInvalidation(session: WalletSessionState) {
     if (!previous || previous === stellarAddress) return;
 
     clearWalletData(previous);
+    if (queryClient) {
+      void queryClient.cancelQueries();
+      queryClient.clear();
+    }
     // After a switch inside the wallet the user is asked to reconnect. Keeping
     // the selection stops signing from moving to the EVM wallet meanwhile.
     if (!stellarAddress && !sessionNotice) clearSelectedFamily("stellar");
-  }, [sessionNotice, stellarAddress]);
+  }, [queryClient, sessionNotice, stellarAddress]);
 
   const { family, isConnected } = session;
   const activeAddress = family === "evm" ? session.address?.toLowerCase() : session.address;
@@ -206,8 +219,14 @@ function useSessionInvalidation(session: WalletSessionState) {
       return;
     }
     previousActive.current = next;
-    if (previous) void revokeWalletSession();
-  }, [activeAddress, activeNetwork, activeSettling, family, isConnected]);
+    if (previous) {
+      void revokeWalletSession();
+      if (queryClient) {
+        void queryClient.cancelQueries();
+        queryClient.clear();
+      }
+    }
+  }, [activeAddress, activeNetwork, activeSettling, family, isConnected, queryClient]);
 }
 
 export function WalletSessionProvider({ children }: { children: ReactNode }) {
