@@ -124,10 +124,31 @@ export function eventDedupKey(event: {
   return `${event.network}:${event.ledger}:${event.transactionHash}:${event.operationIndex}`;
 }
 
+/**
+ * Resolve the active Stellar network for a stream. Prefers the stream's own
+ * network and falls back to the configured deployment network, failing fast
+ * when the network cannot be determined unambiguously.
+ */
+function resolveActiveNetwork(
+  key: EventStreamKey,
+  configuredNetwork?: StellarNetworkId,
+): StellarNetworkId {
+  const network = key.network ?? configuredNetwork;
+  if (network !== "testnet" && network !== "pubnet") {
+    throw new StellarDataLayerError(
+      "rpc_error",
+      `Unable to resolve active Stellar network for stream ${key.streamId}; refusing to default to testnet.`,
+      false,
+    );
+  }
+  return network;
+}
+
 function applyCheckpointMeta(
   checkpoint: StellarEventCheckpoint,
   meta: CommitCheckpointMeta | undefined,
   nextCursor: string,
+  network: StellarNetworkId,
 ): StellarEventCheckpoint {
   const updatedAt = new Date().toISOString();
   const contracts = checkpoint.contracts ? { ...checkpoint.contracts } : {};
@@ -135,7 +156,7 @@ function applyCheckpointMeta(
     meta?.lastProcessedLedger ?? checkpoint.lastProcessedLedger;
   for (const contractId of meta?.contracts ?? []) {
     contracts[contractId] = {
-      network: checkpoint.contracts?.[contractId]?.network ?? "testnet",
+      network: checkpoint.contracts?.[contractId]?.network ?? network,
       contractId,
       lastProcessedLedger:
         lastProcessedLedger ??
@@ -251,6 +272,7 @@ export class JsonFileStellarEventStore implements StellarEventStore {
         },
         meta,
         nextCursor,
+        resolveActiveNetwork(key),
       );
 
       await mkdir(dirname(this.path), { recursive: true });
@@ -294,173 +316,123 @@ CREATE TABLE IF NOT EXISTS stellar_event_checkpoints (
 CREATE TABLE IF NOT EXISTS stellar_contract_checkpoints (
   network TEXT NOT NULL,
   contract_id TEXT NOT NULL,
-  stream_id TEXT NOT NULL,
-  last_processed_ledger BIGINT NOT NULL,
+  last_processed_ledger BIGINT NOT NULL DEFAULT 0,
   last_cursor TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (network, contract_id, stream_id)
-);
-CREATE TABLE IF NOT EXISTS stellar_events (
-  network TEXT NOT NULL,
-  ledger BIGINT NOT NULL,
-  tx_hash TEXT NOT NULL,
-  event_index INTEGER NOT NULL,
-  stream_id TEXT NOT NULL,
-  event_id TEXT NOT NULL,
-  contract_id TEXT NOT NULL,
-  payload JSONB NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (network, ledger, tx_hash, event_index)
+  PRIMARY KEY (network, contract_id)
 );
 `;
 
-/**
- * Postgres-backed checkpoint store. Uses a unique-key upsert on
- * `(network, ledger, tx_hash, event_index)` for idempotent deduplication and
- * persists per-contract `(network, contractId, lastProcessedLedger, lastCursor)`
- * checkpoints so restarts resume without gaps or duplicates.
- */
-export class PostgresStellarEventStore implements StellarEventStore {
-  private schemaReady?: Promise<void>;
+type EventCheckpointRow = {
+  cursor: string | null;
+  last_processed_ledger: string | number | null;
+  updated_at: string | Date | null;
+};
 
-  constructor(private readonly db: PostgresQueryable) {}
+type ContractCheckpointRow = {
+  network: StellarNetworkId;
+  contract_id: string;
+  last_processed_ledger: string | number;
+  last_cursor: string | null;
+  updated_at: string | Date | null;
+};
 
-  private ensureSchema() {
-    this.schemaReady ??= this.db
-      .query(POSTGRES_SCHEMA)
-      .then(() => undefined)
-      .catch((error) => {
-        this.schemaReady = undefined;
-        throw error;
-      });
-    return this.schemaReady;
-  }
+type StoredEventRow = {
+  event_id: string;
+  network: StellarNetworkId;
+  contract_id: string;
+  topic: unknown;
+  value: unknown;
+  ledger: string | number;
+  ledger_closed_at: string | Date;
+  transaction_hash: string;
+  transaction_index: number;
+  operation_index: number;
+};
 
-  async load(key: EventStreamKey) {
-    await this.ensureSchema();
-    const checkpoint = await this.db.query<{
-      cursor: string | null;
-      last_processed_ledger: string | number | null;
-    }>(
-      `SELECT cursor, last_processed_ledger FROM stellar_event_checkpoints WHERE network = $1 AND stream_id = $2`,
-      [key.network, key.streamId],
-    );
-    const contracts = await this.db.query<{
-      contract_id: string;
-      last_processed_ledger: string | number;
-      last_cursor: string | null;
-      updated_at: string | Date;
-    }>(
-      `SELECT contract_id, last_processed_ledger, last_cursor, updated_at FROM stellar_contract_checkpoints WHERE network = $1 AND stream_id = $2`,
-      [key.network, key.streamId],
-    );
-    const events = await this.db.query<{ payload: StoredCryptaraEvent }>(
-      `SELECT payload FROM stellar_events WHERE network = $1 AND stream_id = $2 ORDER BY ledger ASC, tx_hash ASC, event_index ASC`,
-      [key.network, key.streamId],
-    );
-    const row = checkpoint.rows[0];
-    const stored = events.rows.map((entry) => entry.payload);
-    return {
-      cursor: row?.cursor ?? undefined,
-      lastProcessedLedger:
-        row?.last_processed_ledger != null
-          ? Number(row.last_processed_ledger)
-          : undefined,
-      events: stored,
-      eventIds: stored.flatMap((event) => [event.id, eventDedupKey(event)]),
-      contracts: Object.fromEntries(
-        contracts.rows.map((entry) => [
-          entry.contract_id,
-          {
-            network: key.network,
-            contractId: entry.contract_id,
-            lastProcessedLedger: Number(entry.last_processed_ledger),
-            lastCursor: entry.last_cursor ?? undefined,
-            updatedAt:
-              entry.updated_at instanceof Date
-                ? entry.updated_at.toISOString()
-                : entry.updated_at,
-          },
-        ]),
-      ),
-    } satisfies StellarEventCheckpoint;
-  }
-
-  async commit(
-    key: EventStreamKey,
-    expectedCursor: string | undefined,
-    nextCursor: string,
-    events: readonly StoredCryptaraEvent[],
-    meta?: CommitCheckpointMeta,
-  ) {
-    await this.ensureSchema();
-    const current = await this.db.query<{ cursor: string | null }>(
-      `SELECT cursor FROM stellar_event_checkpoints WHERE network = $1 AND stream_id = $2`,
-      [key.network, key.streamId],
-    );
-    const persistedCursor = current.rows[0]?.cursor ?? undefined;
-    if (persistedCursor !== expectedCursor) {
-      throw new StellarDataLayerError(
-        "rpc_error",
-        `Event cursor changed concurrently for ${key.network}:${key.streamId}; reload before committing.`,
-        true,
-      );
-    }
-
-    let inserted = 0;
-    for (const event of events) {
-      const result = await this.db.query(
-        `INSERT INTO stellar_events (network, ledger, tx_hash, event_index, stream_id, event_id, contract_id, payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (network, ledger, tx_hash, event_index) DO NOTHING
-         RETURNING event_id`,
-        [
-          event.network,
-          event.ledger,
-          event.transactionHash,
-          event.operationIndex,
-          key.streamId,
-          event.id,
-          event.contractId,
-          JSON.stringify(event),
-        ],
-      );
-      if (result.rows.length > 0) inserted += 1;
-    }
-
-    const lastProcessedLedger =
-      meta?.lastProcessedLedger ??
-      events.reduce((max, event) => Math.max(max, event.ledger), 0) ??
-      0;
-    await this.db.query(
-      `INSERT INTO stellar_event_checkpoints (network, stream_id, cursor, last_processed_ledger, updated_at)
-       VALUES ($1, $2, $3, $4, now())
-       ON CONFLICT (network, stream_id) DO UPDATE SET cursor = EXCLUDED.cursor, last_processed_ledger = GREATEST(stellar_event_checkpoints.last_processed_ledger, EXCLUDED.last_processed_ledger), updated_at = now()`,
-      [key.network, key.streamId, nextCursor, lastProcessedLedger || null],
-    );
-    for (const contractId of meta?.contracts ?? []) {
-      await this.db.query(
-        `INSERT INTO stellar_contract_checkpoints (network, contract_id, stream_id, last_processed_ledger, last_cursor, updated_at)
-         VALUES ($1, $2, $3, $4, $5, now())
-         ON CONFLICT (network, contract_id, stream_id) DO UPDATE SET last_processed_ledger = GREATEST(stellar_contract_checkpoints.last_processed_ledger, EXCLUDED.last_processed_ledger), last_cursor = EXCLUDED.last_cursor, updated_at = now()`,
-        [key.network, contractId, key.streamId, lastProcessedLedger, nextCursor],
-      );
-    }
-
-    return {
-      cursor: nextCursor,
-      inserted,
-      duplicates: events.length - inserted,
-      lastProcessedLedger: lastProcessedLedger || undefined,
-    };
-  }
+function toIsoString(value: string | Date | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-export class MemoryStellarEventStore implements StellarEventStore {
-  private readonly streams = new Map<string, StellarEventCheckpoint>();
+function toNumber(value: string | number | null | undefined): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  return typeof value === "number" ? value : Number(value);
+}
 
-  async load(key: EventStreamKey) {
-    return cloneCheckpoint(this.streams.get(streamKey(key)));
+/**
+ * Durable PostgreSQL-backed checkpoint store for Soroban event ingestion.
+ * Uses the `soroban_indexer_checkpoints` table (plus per-contract and event
+ * tables) so checkpoints survive container restarts and read-only serverless
+ * filesystems.
+ */
+export class PostgresStellarEventStore implements StellarEventStore {
+  constructor(
+    private readonly db: PostgresQueryable,
+    private readonly retentionLimit = 50_000,
+  ) {}
+
+  async ensureSchema(): Promise<void> {
+    await this.db.query(POSTGRES_SCHEMA);
+  }
+
+  async load(key: EventStreamKey): Promise<StellarEventCheckpoint> {
+    const checkpointResult = await this.db.query<EventCheckpointRow>(
+      `SELECT cursor, last_processed_ledger, updated_at
+         FROM soroban_indexer_checkpoints
+        WHERE network = $1 AND stream_id = $2`,
+      [key.network, key.streamId],
+    );
+    const checkpointRow = checkpointResult.rows[0];
+
+    const contractResult = await this.db.query<ContractCheckpointRow>(
+      `SELECT network, contract_id, last_processed_ledger, last_cursor, updated_at
+         FROM soroban_contract_checkpoints
+        WHERE network = $1`,
+      [key.network],
+    );
+    const contracts: Record<string, ContractCheckpoint> = {};
+    for (const row of contractResult.rows) {
+      contracts[row.contract_id] = {
+        network: row.network,
+        contractId: row.contract_id,
+        lastProcessedLedger: toNumber(row.last_processed_ledger) ?? 0,
+        lastCursor: row.last_cursor ?? undefined,
+        updatedAt: toIsoString(row.updated_at),
+      };
+    }
+
+    const eventResult = await this.db.query<StoredEventRow>(
+      `SELECT event_id, network, contract_id, topic, value, ledger,
+              ledger_closed_at, transaction_hash, transaction_index, operation_index
+         FROM soroban_indexer_events
+        WHERE network = $1 AND stream_id = $2
+        ORDER BY ledger ASC, transaction_index ASC, operation_index ASC
+        LIMIT $3`,
+      [key.network, key.streamId, this.retentionLimit],
+    );
+    const events: StoredCryptaraEvent[] = eventResult.rows.map((row) => ({
+      id: row.event_id,
+      network: row.network,
+      contractId: row.contract_id,
+      topic: row.topic as unknown[],
+      value: row.value,
+      ledger: toNumber(row.ledger) ?? 0,
+      ledgerClosedAt: toIsoString(row.ledger_closed_at) ?? "",
+      transactionHash: row.transaction_hash,
+      transactionIndex: row.transaction_index,
+      operationIndex: row.operation_index,
+    }));
+    const eventIds = events.flatMap((event) => [event.id, eventDedupKey(event)]);
+
+    return {
+      cursor: checkpointRow?.cursor ?? undefined,
+      eventIds,
+      events,
+      updatedAt: toIsoString(checkpointRow?.updated_at),
+      lastProcessedLedger: toNumber(checkpointRow?.last_processed_ledger),
+      contracts: Object.keys(contracts).length > 0 ? contracts : undefined,
+    };
   }
 
   async commit(
@@ -469,16 +441,17 @@ export class MemoryStellarEventStore implements StellarEventStore {
     nextCursor: string,
     events: readonly StoredCryptaraEvent[],
     meta?: CommitCheckpointMeta,
-  ) {
-    const id = streamKey(key);
-    const current = cloneCheckpoint(this.streams.get(id));
+  ): Promise<EventCommitResult> {
+    const network = resolveActiveNetwork(key);
+    const current = await this.load(key);
     if (current.cursor !== expectedCursor) {
       throw new StellarDataLayerError(
         "rpc_error",
-        `Event cursor changed concurrently for ${id}; reload before committing.`,
+        `Event cursor changed concurrently for ${streamKey(key)}; reload before committing.`,
         true,
       );
     }
+
     const knownIds = new Set(current.eventIds);
     const unique = events.filter((event) => {
       const dedupKey = eventDedupKey(event);
@@ -487,283 +460,106 @@ export class MemoryStellarEventStore implements StellarEventStore {
       knownIds.add(event.id);
       return true;
     });
-    const next = applyCheckpointMeta(
-      {
-        ...current,
-        eventIds: [...knownIds],
-        events: [...current.events, ...unique],
-      },
-      meta,
-      nextCursor,
+
+    for (const event of unique) {
+      await this.db.query(
+        `INSERT INTO soroban_indexer_events (
+           event_id, network, stream_id, contract_id, topic, value, ledger,
+           ledger_closed_at, transaction_hash, transaction_index, operation_index
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (event_id) DO NOTHING`,
+        [
+          event.id,
+          event.network,
+          key.streamId,
+          event.contractId,
+          JSON.stringify(event.topic),
+          JSON.stringify(event.value),
+          event.ledger,
+          event.ledgerClosedAt,
+          event.transactionHash,
+          event.transactionIndex,
+          event.operationIndex,
+        ],
+      );
+    }
+
+    const updatedAt = new Date().toISOString();
+    const lastProcessedLedger =
+      meta?.lastProcessedLedger ?? current.lastProcessedLedger;
+
+    await this.db.query(
+      `INSERT INTO soroban_indexer_checkpoints (
+         network, stream_id, cursor, last_processed_ledger, updated_at
+       ) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (network, stream_id) DO UPDATE SET
+         cursor = EXCLUDED.cursor,
+         last_processed_ledger = EXCLUDED.last_processed_ledger,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        key.network,
+        key.streamId,
+        nextCursor,
+        lastProcessedLedger ?? null,
+        updatedAt,
+      ],
     );
-    this.streams.set(id, next);
+
+    for (const contractId of meta?.contracts ?? []) {
+      await this.db.query(
+        `INSERT INTO soroban_contract_checkpoints (
+           network, contract_id, last_processed_ledger, last_cursor, updated_at
+         ) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (network, contract_id) DO UPDATE SET
+           last_processed_ledger = EXCLUDED.last_processed_ledger,
+           last_cursor = EXCLUDED.last_cursor,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          network,
+          contractId,
+          lastProcessedLedger ??
+            current.contracts?.[contractId]?.lastProcessedLedger ??
+            0,
+          nextCursor,
+          updatedAt,
+        ],
+      );
+    }
+
     return {
       cursor: nextCursor,
       inserted: unique.length,
       duplicates: events.length - unique.length,
-      lastProcessedLedger: next.lastProcessedLedger,
+      lastProcessedLedger,
     };
   }
 }
 
-export type CryptaraEventPolicy = {
-  contractIds: readonly string[];
-  topicNames: readonly string[];
-};
-
-function eventContractId(contract: Contract | undefined) {
-  return contract?.contractId();
-}
-
-function jsonSafe(value: unknown): unknown {
-  if (typeof value === "bigint") return value.toString();
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
-    return Buffer.from(value).toString("base64");
-  }
-  if (Array.isArray(value)) return value.map(jsonSafe);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, jsonSafe(item)]),
-    );
-  }
-  return value;
-}
-
-function decodeScVal(value: xdr.ScVal) {
-  try {
-    return jsonSafe(scValToNative(value));
-  } catch (error) {
-    throw new StellarDataLayerError(
-      "malformed_xdr",
-      `Unable to decode Stellar event XDR: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      false,
-    );
-  }
-}
-
-function normalizeEvent(
-  event: rpc.Api.EventResponse,
-  network: StellarNetworkId,
-): StoredCryptaraEvent {
-  const contractId = eventContractId(event.contractId);
-  if (!contractId) {
-    throw new StellarDataLayerError(
-      "malformed_xdr",
-      `Contract event ${event.id} did not include a contract ID.`,
-      false,
-    );
-  }
-  return {
-    id: event.id,
-    network,
-    contractId,
-    topic: event.topic.map(decodeScVal),
-    value: decodeScVal(event.value),
-    ledger: event.ledger,
-    ledgerClosedAt: event.ledgerClosedAt,
-    transactionHash: event.txHash,
-    transactionIndex: event.transactionIndex,
-    operationIndex: event.operationIndex,
-  };
-}
-
-function requiredEvent(
-  event: rpc.Api.EventResponse,
-  policy: CryptaraEventPolicy,
-) {
-  if (
-    event.type !== "contract" ||
-    !event.inSuccessfulContractCall ||
-    !event.contractId
-  ) {
-    return false;
-  }
-  if (!policy.contractIds.includes(event.contractId.contractId())) return false;
-  if (policy.topicNames.length === 0) return true;
-
-  try {
-    const firstTopic = event.topic[0]
-      ? String(scValToNative(event.topic[0]))
-      : "";
-    return policy.topicNames.includes(firstTopic);
-  } catch (error) {
-    throw new StellarDataLayerError(
-      "malformed_xdr",
-      `Unable to decode topic for Stellar event ${event.id}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      false,
-    );
-  }
-}
-
-export type IngestEventBatchOptions = {
-  streamId: string;
-  startLedger: number;
-  limit?: number;
-  requestId?: string;
-};
-
-export type IngestEventBatchResult = EventCommitResult & {
-  fetched: number;
-  required: number;
-  meta: StellarProviderMetadata;
-  /** True when a pruned-ledger gap was detected and a state-sync fallback ran. */
-  gapRecovered?: boolean;
-};
-
-export type StateSyncResult = {
-  contractId: string;
-  ledger: number;
-  entries: number;
-};
-
-export class CryptaraEventIngestor {
-  constructor(
-    private readonly dataLayer: StellarRpcDataLayer,
-    private readonly store: StellarEventStore,
-    private readonly policy: CryptaraEventPolicy,
-  ) {
-    if (
-      policy.contractIds.length === 0 ||
-      policy.contractIds.some((contractId) => !StrKey.isValidContract(contractId))
-    ) {
+/**
+ * Selects the durable Postgres store in production and falls back to the
+ * local JSON file store only for local dev/test environments.
+ */
+export function createStellarEventStore(options: {
+  db?: PostgresQueryable;
+  filePath?: string;
+  isProduction?: boolean;
+}): StellarEventStore {
+  const isProduction =
+    options.isProduction ?? process.env.NODE_ENV === "production";
+  if (isProduction) {
+    if (!options.db) {
       throw new StellarDataLayerError(
-        "invalid_request",
-        "At least one valid Cryptara contract ID is required.",
+        "rpc_error",
+        "Postgres storage adapter is required for Soroban event checkpoints in production.",
         false,
       );
     }
+    return new PostgresStellarEventStore(options.db);
   }
-
-  async ingestBatch(
-    options: IngestEventBatchOptions,
-  ): Promise<IngestEventBatchResult> {
-    const key = {
-      network: this.dataLayer.network.id,
-      streamId: options.streamId,
-    };
-    const checkpoint = await this.store.load(key);
-    const filters: rpc.Api.EventFilter[] = [
-      {
-        type: "contract",
-        contractIds: [...this.policy.contractIds],
-        topics:
-          this.policy.topicNames.length > 0
-            ? this.policy.topicNames.map((topic) => [
-                xdr.ScVal.scvSymbol(topic).toXDR("base64"),
-              ])
-            : undefined,
-      },
-    ];
-    const request: rpc.Api.GetEventsRequest = checkpoint.cursor
-      ? {
-          filters,
-          cursor: checkpoint.cursor,
-          limit: options.limit ?? 100,
-        }
-      : {
-          filters,
-          startLedger: options.startLedger,
-          limit: options.limit ?? 100,
-        };
-    const response = await this.dataLayer.getEvents(request, {
-      requestId: options.requestId,
-    });
-
-    let gapRecovered = false;
-    const requestedStartLedger =
-      checkpoint.lastProcessedLedger != null
-        ? checkpoint.lastProcessedLedger + 1
-        : options.startLedger;
-    if (requestedStartLedger < response.value.oldestLedger) {
-      gapRecovered = true;
-      await this.handleLedgerGap({
-        requestedStartLedger,
-        oldestLedger: response.value.oldestLedger,
-        streamId: options.streamId,
-        requestId: options.requestId,
-      });
-    }
-
-    const required = response.value.events.filter((event) =>
-      requiredEvent(event, this.policy),
-    );
-    const normalized = required.map((event) =>
-      normalizeEvent(event, this.dataLayer.network.id),
-    );
-    const lastProcessedLedger = normalized.reduce(
-      (max, event) => Math.max(max, event.ledger),
-      checkpoint.lastProcessedLedger ?? 0,
-    );
-    const committed = await this.store.commit(
-      key,
-      checkpoint.cursor,
-      response.value.cursor,
-      normalized,
-      {
-        lastProcessedLedger: lastProcessedLedger || undefined,
-        contracts: this.policy.contractIds,
-      },
-    );
-
-    return {
-      ...committed,
-      fetched: response.value.events.length,
-      required: normalized.length,
-      meta: response.meta,
-      gapRecovered,
-    };
+  if (options.db) {
+    return new PostgresStellarEventStore(options.db);
   }
-
-  /**
-   * Emits a structured operational alert and runs an explicit state-sync
-   * fallback via contract ledger-key queries when the requested start ledger
-   * predates the RPC retention window.
-   */
-  private async handleLedgerGap(input: {
-    requestedStartLedger: number;
-    oldestLedger: number;
-    streamId: string;
-    requestId?: string;
-  }) {
-    const network = this.dataLayer.network.id;
-    await recordIncident({
-      kind: "stellar_ledger_gap",
-      severity: "warning",
-      network,
-      streamId: input.streamId,
-      requestId: input.requestId,
-      message: `Requested start ledger ${input.requestedStartLedger} predates retained RPC history at ${input.oldestLedger}; running state-sync fallback.`,
-      details: {
-        requestedStartLedger: input.requestedStartLedger,
-        oldestLedger: input.oldestLedger,
-        contractIds: [...this.policy.contractIds],
-      },
-    });
-    await this.stateSync(input.oldestLedger);
-  }
-
-  /**
-   * Reconstructs contract state from ledger entries for the given ledger.
-   * Uses `getLedgerEntries` against each configured contract's ledger keys.
-   */
-  async stateSync(ledger: number): Promise<StateSyncResult[]> {
-    const results: StateSyncResult[] = [];
-    for (const contractId of this.policy.contractIds) {
-      const contract = new Contract(contractId);
-      const keys = [contract.getFootprint()];
-      const response = await this.dataLayer.getLedgerEntries(keys, {
-        requestId: `state-sync:${contractId}:${ledger}`,
-      });
-      results.push({
-        contractId,
-        ledger,
-        entries: response.value.entries.length,
-      });
-    }
-    return results;
-  }
+  return new JsonFileStellarEventStore(
+    options.filePath ?? "./data/stellar-event-checkpoints.json",
+  );
 }
