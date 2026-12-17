@@ -234,4 +234,110 @@ describe("CryptaraTimelock", function () {
       expect(parsed!.args.payloadHash).to.equal(payloadHash);
     });
   });
+
+  describe("Timelocked self-execution governance guard (#217)", function () {
+    it("should reject direct calls to setSigners, setDelays, setEmergencyAdmin, and unpause by any individual signer", async function () {
+      const { timelock, signerA, emergency, outsider } = await loadFixture(deployFixture);
+
+      await expect(
+        timelock.connect(signerA).setSigners([signerA.address, outsider.address], 2)
+      ).to.be.revertedWithCustomError(timelock, "OnlySelf");
+
+      await expect(
+        timelock.connect(signerA).setDelays(48 * 3600, 14 * 86400)
+      ).to.be.revertedWithCustomError(timelock, "OnlySelf");
+
+      await expect(
+        timelock.connect(signerA).setEmergencyAdmin(outsider.address)
+      ).to.be.revertedWithCustomError(timelock, "OnlySelf");
+
+      await expect(
+        timelock.connect(emergency).setEmergencyAdmin(outsider.address)
+      ).to.be.revertedWithCustomError(timelock, "OnlySelf");
+
+      await timelock.connect(emergency).pause();
+      await expect(
+        timelock.connect(emergency).unpause()
+      ).to.be.revertedWithCustomError(timelock, "OnlySelf");
+    });
+
+    it("should allow setSigners, setDelays, setEmergencyAdmin, and unpause only via quorum-signed timelocked self-execution", async function () {
+      const { timelock, signerA, signerB, emergency, outsider } = await loadFixture(deployFixture);
+      const timelockAddr = await timelock.getAddress();
+      const delay = 24 * 3600;
+
+      // 1. Update delays via timelock self-call.
+      const setDelaysData = timelock.interface.encodeFunctionData("setDelays", [
+        48 * 3600,
+        14 * 86400,
+      ]);
+      const setDelaysSelector = setDelaysData.slice(0, 10);
+      const setDelaysPayload = "0x" + setDelaysData.slice(10);
+
+      const delayPropId = await timelock
+        .connect(signerA)
+        .propose.staticCall(timelockAddr, setDelaysSelector, setDelaysPayload, delay);
+      await timelock.connect(signerA).propose(timelockAddr, setDelaysSelector, setDelaysPayload, delay);
+      await timelock.connect(signerA).sign(delayPropId);
+      await timelock.connect(signerB).sign(delayPropId);
+      await time.increase(delay + 1);
+      await expect(timelock.execute(delayPropId)).to.emit(timelock, "DelayUpdated");
+      expect(await timelock.minDelay()).to.equal(48 * 3600);
+      expect(await timelock.maxDelay()).to.equal(14 * 86400);
+
+      // 2. Rotate signers via timelock self-call (respecting updated minDelay).
+      const setSignersData = timelock.interface.encodeFunctionData("setSigners", [
+        [signerA.address, signerB.address, outsider.address],
+        2,
+      ]);
+      const setSignersSelector = setSignersData.slice(0, 10);
+      const setSignersPayload = "0x" + setSignersData.slice(10);
+
+      const signersPropId = await timelock
+        .connect(signerA)
+        .propose.staticCall(timelockAddr, setSignersSelector, setSignersPayload, 48 * 3600);
+      await timelock
+        .connect(signerA)
+        .propose(timelockAddr, setSignersSelector, setSignersPayload, 48 * 3600);
+      await timelock.connect(signerA).sign(signersPropId);
+      await timelock.connect(signerB).sign(signersPropId);
+      await time.increase(48 * 3600 + 1);
+      await expect(timelock.execute(signersPropId)).to.emit(timelock, "SignersUpdated");
+      expect(await timelock.isSigner(outsider.address)).to.equal(true);
+
+      // 3. Rotate emergencyAdmin via timelock self-call.
+      const setAdminData = timelock.interface.encodeFunctionData("setEmergencyAdmin", [
+        outsider.address,
+      ]);
+      const setAdminSelector = setAdminData.slice(0, 10);
+      const setAdminPayload = "0x" + setAdminData.slice(10);
+
+      const adminPropId = await timelock
+        .connect(signerA)
+        .propose.staticCall(timelockAddr, setAdminSelector, setAdminPayload, 48 * 3600);
+      await timelock
+        .connect(signerA)
+        .propose(timelockAddr, setAdminSelector, setAdminPayload, 48 * 3600);
+      await timelock.connect(signerA).sign(adminPropId);
+      await timelock.connect(signerB).sign(adminPropId);
+      await time.increase(48 * 3600 + 1);
+      await expect(timelock.execute(adminPropId)).to.emit(timelock, "EmergencyAdminUpdated");
+      expect(await timelock.emergencyAdmin()).to.equal(outsider.address);
+
+      // 4. Fast pause by emergencyAdmin, unpause strictly via timelocked self-call.
+      await timelock.connect(outsider).pause();
+      expect(await timelock.paused()).to.equal(true);
+
+      const unpauseSelector = timelock.interface.getFunction("unpause")!.selector;
+      const unpausePropId = await timelock
+        .connect(signerA)
+        .propose.staticCall(timelockAddr, unpauseSelector, "0x", 48 * 3600);
+      await timelock.connect(signerA).propose(timelockAddr, unpauseSelector, "0x", 48 * 3600);
+      await timelock.connect(signerA).sign(unpausePropId);
+      await timelock.connect(signerB).sign(unpausePropId);
+      await time.increase(48 * 3600 + 1);
+      await expect(timelock.execute(unpausePropId)).to.emit(timelock, "EmergencyPauseSet");
+      expect(await timelock.paused()).to.equal(false);
+    });
+  });
 });
