@@ -50,6 +50,8 @@ pub enum DataKey {
     Authorization(Address, Address),
     /// Consumed execution-intent id for (user, intent_id).
     Intent(Address, BytesN<32>),
+    /// Logged decision id for (user, decision_id) to prevent duplicate decision logging.
+    Decision(Address, BytesN<32>),
     /// Per-user emergency pause flag.
     Paused(Address),
     Governance,
@@ -151,6 +153,7 @@ pub enum AuditError {
     InvalidBuyRisk = 9,
     PolicyMismatch = 10,
     PolicyNotSet = 11,
+    DuplicateDecision = 12,
 }
 
 #[contract]
@@ -399,6 +402,13 @@ impl AuditRegistry {
             return Err(AuditError::InvalidBuyRisk);
         }
 
+        let decision_key = DataKey::Decision(user.clone(), decision_id.clone());
+        if env.storage().persistent().has(&decision_key) {
+            return Err(AuditError::DuplicateDecision);
+        }
+
+        env.storage().persistent().set(&decision_key, &true);
+        bump_entry_ttl(&env, &decision_key);
         bump_instance_ttl(&env);
 
         DecisionLogged {
@@ -455,10 +465,10 @@ impl AuditRegistry {
             return Err(AuditError::IntentReplayed);
         }
 
-        // The consumed marker only needs to outlive the intent itself: once the
-        // intent is stale it is rejected on staleness anyway, so paying rent
-        // beyond that point buys nothing.
-        let live_ledgers = ((expires_at - now) / 5).max(1) as u32;
+        // Use ceiling division (5s/ledger) plus a 12-ledger (~1 minute) safety buffer
+        // so short-lived intents cannot expire from temporary storage before `expires_at`
+        // and open a replay window.
+        let live_ledgers = ((((expires_at - now) + 4) / 5) + 12) as u32;
         env.storage().temporary().set(&key, &true);
         env.storage()
             .temporary()
@@ -513,13 +523,25 @@ impl AuditRegistry {
         match env
             .storage()
             .persistent()
-            .get::<DataKey, Authorization>(&DataKey::Authorization(user, agent))
+            .get::<DataKey, Authorization>(&DataKey::Authorization(user.clone(), agent))
         {
             Some(authorization) => {
-                authorization.active && authorization.expires_at > env.ledger().timestamp()
+                let policy_matches = read_policy(&env, &user)
+                    .map(|current_policy| current_policy == authorization.policy_hash)
+                    .unwrap_or(false);
+                authorization.active
+                    && authorization.expires_at > env.ledger().timestamp()
+                    && policy_matches
             }
             None => false,
         }
+    }
+
+    /// Whether a decision id has already been logged for `user`.
+    pub fn is_decision_logged(env: Env, user: Address, decision_id: BytesN<32>) -> bool {
+        env.storage()
+            .persistent()
+            .has(&DataKey::Decision(user, decision_id))
     }
 
     /// Whether an intent id has already been consumed for `user`.

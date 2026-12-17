@@ -382,3 +382,85 @@ fn consumed_intent_expires_cleanly_after_expires_at() {
     client.consume_intent(&user, &agent, &policy, &fresh, &(expires_at + 120));
     assert!(client.is_intent_consumed(&fresh));
 }
+
+#[test]
+fn is_agent_live_returns_false_after_policy_rotation() {
+    let (env, client, user, agent, _policy) = setup();
+    assert!(client.is_agent_live(&user, &agent));
+
+    // Rotating the user's policy invalidates the prior authorization immediately.
+    let next_policy = hash(&env, 99);
+    client.commit_policy(&user, &next_policy);
+    assert!(!client.is_agent_live(&user, &agent));
+
+    // Re-authorizing under the new policy restores liveness.
+    client.authorize_agent(&user, &agent, &next_policy, &(NOW + 3_600));
+    assert!(client.is_agent_live(&user, &agent));
+}
+
+#[test]
+fn record_intent_ttl_covers_short_window_without_early_replay() {
+    let (env, client, user, agent, policy) = setup();
+    let intent_id = hash(&env, 77);
+    let decision_id = hash(&env, 78);
+    let intent_hash = hash(&env, 79);
+    // 9-second intent previously rounded down to 1 ledger (5s), allowing early replay.
+    let expires_at = NOW + 9;
+
+    client.record_intent(
+        &user,
+        &agent,
+        &policy,
+        &intent_id,
+        &decision_id,
+        &intent_hash,
+        &expires_at,
+    );
+    assert!(client.is_intent_used(&user, &intent_id));
+
+    // Advance 1 ledger (5s); intent is still unexpired and must still be rejected as replayed.
+    env.ledger().set_timestamp(NOW + 5);
+    env.ledger().set_sequence_number(env.ledger().sequence() + 1);
+    assert!(client.is_intent_used(&user, &intent_id));
+    assert_eq!(
+        client.try_record_intent(
+            &user,
+            &agent,
+            &policy,
+            &intent_id,
+            &decision_id,
+            &intent_hash,
+            &expires_at,
+        ),
+        Err(Ok(AuditError::IntentReplayed))
+    );
+}
+
+#[test]
+fn log_decision_rejects_duplicate_decision_id() {
+    let (env, client, user, agent, policy) = setup();
+    let decision_id = hash(&env, 51);
+
+    client.log_decision(
+        &user,
+        &agent,
+        &policy,
+        &decision_id,
+        &hash(&env, 52),
+        &25,
+    );
+    assert!(client.is_decision_logged(&user, &decision_id));
+
+    // Re-logging the same decision_id (even with different hash/risk) must fail.
+    assert_eq!(
+        client.try_log_decision(
+            &user,
+            &agent,
+            &policy,
+            &decision_id,
+            &hash(&env, 53),
+            &90,
+        ),
+        Err(Ok(AuditError::DuplicateDecision))
+    );
+}
