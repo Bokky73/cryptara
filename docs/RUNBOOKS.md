@@ -7,6 +7,10 @@ Each runbook follows a standard format: **Detection → Diagnosis → Containmen
 
 ---
 
+> **Key compromise?** These runbooks cover provider and service failures. For
+> a leaked agent key or timelock/governance signer key, follow
+> [security/incident-runbook-key-compromise.md](security/incident-runbook-key-compromise.md).
+
 ## RB-001: Quote / Simulation Provider Outage
 
 **Severity:** High  

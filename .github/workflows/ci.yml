@@ -53,6 +53,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
 
+      - name: Route coverage report is up to date
+        run: node scripts/check-openapi-coverage.mjs --check-report
+
       - name: Run quality gate
         run: npm run quality:gate
 

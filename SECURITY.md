@@ -67,6 +67,12 @@ assessment within **5 business days**.
 - **Approvals** are scoped per-transaction; infinite approvals are flagged as a
   risk.
 
+## Incident response
+
+- Key compromise (agent key, timelock/governance signer): [docs/security/incident-runbook-key-compromise.md](docs/security/incident-runbook-key-compromise.md)
+- General emergency pause: [docs/security/emergency-pause-procedure.md](docs/security/emergency-pause-procedure.md)
+- Provider and service failures: [docs/RUNBOOKS.md](docs/RUNBOOKS.md)
+
 ## Verification
 
 After a fix is deployed, the vulnerability is reproduced against the patched
