@@ -1,4 +1,4 @@
-import { AppShell } from "@/components/AppShell";
+import { InsightPageShell } from "@/components/research/shared/InsightPageShell";
 import { AuthorityHistory } from "@/components/research/authority-history/AuthorityHistory";
 
 export const dynamic = "force-dynamic";
@@ -11,8 +11,8 @@ export const metadata = {
 
 export default function AuthorityHistoryPage() {
   return (
-    <AppShell>
+    <InsightPageShell id="authority-history">
       <AuthorityHistory />
-    </AppShell>
+    </InsightPageShell>
   );
 }

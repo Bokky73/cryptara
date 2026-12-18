@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { InsightPageShell } from "@/components/research/shared/InsightPageShell";
 import { ChannelContinuityInspector } from "@/components/research/channel-continuity/ChannelContinuityInspector";
 
 export const dynamic = "force-dynamic";
@@ -17,28 +17,14 @@ export default async function ChannelContinuityPage({
   const params = await searchParams;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-8 px-4 py-10 sm:px-6 sm:py-12">
-      <header className="flex flex-col gap-2">
-        <p className="text-xs uppercase tracking-[0.18em] text-subtle">Cryptara · Insights</p>
-        <h1 className="text-3xl font-semibold">Channel continuity inspector</h1>
-        <p className="max-w-3xl text-sm text-muted">
-          Current social links cannot tell you when an official channel redirected, changed domain, or began pointing
-          elsewhere. This inspector compares bounded historical observations from canonical token and issuer references,
-          records redirects, handle changes, broken links and cross-links with timestamps, and keeps ambiguous or
-          user-supplied claims labelled. A change is evidence, not proof of takeover.
-        </p>
-        <p className="text-xs text-subtle">
-          <Link href="/dashboard" className="underline underline-offset-2">
-            Back to dashboard
-          </Link>
-          {" · "}
-          <Link href="/insights/social-coordination" className="underline underline-offset-2">
-            Social pattern workbench
-          </Link>
-        </p>
-      </header>
-
+    <InsightPageShell
+      id="channel-continuity"
+      title="Channel continuity inspector"
+      description="Current social links cannot tell you when an official channel redirected, changed domain, or began pointing elsewhere. This inspector compares bounded historical observations from canonical token and issuer references, records redirects, handle changes, broken links and cross-links with timestamps, and keeps ambiguous or user-supplied claims labelled. A change is evidence, not proof of takeover."
+      backHref="/dashboard"
+      backLabel="Back to dashboard"
+    >
       <ChannelContinuityInspector account={params.account ?? null} network={params.network ?? null} />
-    </main>
+    </InsightPageShell>
   );
 }
