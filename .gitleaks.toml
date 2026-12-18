@@ -1,0 +1,47 @@
+title = "Cryptara gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "stellar-secret-seed"
+description = "Stellar secret seed (S... StrKey)"
+regex = '''\bS[A-Z2-7]{55}\b'''
+keywords = ["S"]
+tags = ["stellar", "secret"]
+
+[[rules]]
+id = "evm-private-key"
+description = "64-hex EVM private key"
+regex = '''(?i)(?:private[_-]?key|secret|signer)[\w"'\s:=]{0,20}(?:0x)?[0-9a-f]{64}\b'''
+keywords = ["key", "secret", "signer"]
+tags = ["evm", "secret"]
+
+[[rules]]
+id = "supabase-service-role"
+description = "Supabase service-role key"
+regex = '''(?i)service[_-]?role[\w"'\s:=]{0,20}eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'''
+keywords = ["service"]
+tags = ["supabase", "secret"]
+
+[[rules]]
+id = "x402-hmac-secret"
+description = "x402 / wallet-session HMAC secret assigned a literal value"
+regex = '''(?i)(?:X402\w*|WALLET_SESSION_COOKIE)_SECRET\s*[=:]\s*["']?[A-Za-z0-9+/_=-]{24,}'''
+keywords = ["secret"]
+tags = ["x402", "secret"]
+
+[allowlist]
+description = "Documented dummy keys, lockfiles and test fixtures"
+paths = [
+  '''package-lock\.json$''',
+  '''Cargo\.lock$''',
+  '''\.env\.example$''',
+  '''^docs/''',
+  '''(^|/)(tests?|__tests__|e2e|fixtures)/''',
+  '''\.(test|spec)\.[cm]?[jt]sx?$''',
+]
+regexes = [
+  '''0x0{63}1''',
+  '''SA{55}''',
+]
