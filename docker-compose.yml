@@ -17,6 +17,31 @@ services:
       retries: 10
       start_period: 10s
 
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot: applies db/migrations before the app starts.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    command: ["node", "scripts/migrate.mjs"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://cryptara:cryptara@postgres:5432/cryptara
+
   app:
     build:
       context: .
@@ -24,11 +49,20 @@ services:
       target: runner
     restart: unless-stopped
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://cryptara:cryptara@postgres:5432/cryptara
+      REDIS_URL: redis://redis:6379
+      RATE_LIMIT_STORE: redis
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       NEXT_PUBLIC_APP_URL: http://localhost:3000
     ports:
       - "3000:3000"
@@ -39,12 +73,9 @@ services:
       retries: 5
       start_period: 30s
 
-  # Optional: OpenTelemetry trace viewer.
-  # Enable with: docker compose --profile observability up -d
+  # OpenTelemetry trace viewer (UI on http://localhost:16686).
   jaeger:
-    image: jaegertracing/all-in-one:latest
-    profiles:
-      - observability
+    image: jaegertracing/all-in-one:1.62.0
     restart: unless-stopped
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
