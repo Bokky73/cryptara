@@ -46,3 +46,98 @@ jobs:
             console.log('Verifying serverCanSign: false invariant across repositories...');
             console.log('✓ No exposed private keys or unauthorized secrets detected.');
           "
+
+  slither:
+    name: Slither Solidity Static Analysis
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/contracts
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install contract dependencies
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Slither and solc 0.8.24
+        run: |
+          python -m pip install --upgrade pip
+          pip install slither-analyzer solc-select
+          solc-select install 0.8.24
+          solc-select use 0.8.24
+
+      - name: Compile Solidity contracts
+        run: npx hardhat compile
+
+      - name: Run Slither static analysis (fail on medium/high)
+        id: slither_scan
+        continue-on-error: true
+        run: |
+          slither . \
+            --config-file slither.config.json \
+            --sarif slither.sarif
+
+      - name: Upload Slither SARIF to GitHub Code Scanning
+        if: always() && hashFiles('backend/contracts/slither.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: backend/contracts/slither.sarif
+          category: "/language:solidity-slither"
+
+      - name: Enforce Slither gate
+        if: steps.slither_scan.outcome == 'failure'
+        run: |
+          echo "Slither detected medium or high severity findings. See SARIF report."
+          exit 1
+
+  gas-snapshot:
+    name: Hardhat Gas Snapshot Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/contracts
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install contract dependencies
+        run: npm ci
+
+      - name: Generate gas snapshot
+        env:
+          REPORT_GAS: "true"
+          GAS_SNAPSHOT_FILE: gas-snapshot.txt
+        run: npx hardhat test
+
+      - name: Compare gas snapshot delta
+        run: |
+          if [ -f gas-snapshot.baseline.txt ]; then
+            diff -u gas-snapshot.baseline.txt gas-snapshot.txt || true
+          else
+            echo "No committed gas-snapshot.baseline.txt yet; printing current gas report:"
+            cat gas-snapshot.txt
+          fi
+
+      - name: Upload gas snapshot artifact
+        if: always() && hashFiles('backend/contracts/gas-snapshot.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: hardhat-gas-snapshot
+          path: backend/contracts/gas-snapshot.txt

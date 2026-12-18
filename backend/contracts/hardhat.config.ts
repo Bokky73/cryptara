@@ -66,20 +66,28 @@ const config: HardhatUserConfig = {
   etherscan: {
     apiKey: {
       sepolia: process.env.ETHERSCAN_API_KEY ?? "",
-      baseSepolia: process.env.BASESCAN_API_KEY ?? "",
-      base: process.env.BASESCAN_API_KEY ?? "",
-      arbitrumSepolia: process.env.ARBISCAN_API_KEY ?? "",
-      arbitrum: process.env.ARBISCAN_API_KEY ?? "",
-      polygon: process.env.POLYGONSCAN_API_KEY ?? "",
-      optimism: process.env.OPTIMISTIC_ETHERSCAN_API_KEY ?? "",
+      baseSepolia: process.env.BASESCAN_API_KEY ?? process.env.ETHERSCAN_API_KEY ?? "",
+      base: process.env.BASESCAN_API_KEY ?? process.env.ETHERSCAN_API_KEY ?? "",
+      arbitrumSepolia: process.env.ARBISCAN_API_KEY ?? process.env.ETHERSCAN_API_KEY ?? "",
+      arbitrum: process.env.ARBISCAN_API_KEY ?? process.env.ETHERSCAN_API_KEY ?? "",
+      polygon: process.env.POLYGONSCAN_API_KEY ?? process.env.ETHERSCAN_API_KEY ?? "",
+      optimism: process.env.OPTIMISTIC_ETHERSCAN_API_KEY ?? process.env.ETHERSCAN_API_KEY ?? "",
       goat: process.env.BLOCKSCOUT_API_KEY ?? "",
     },
     customChains: [
       {
+        network: "sepolia",
+        chainId: 11155111,
+        urls: {
+          apiURL: "https://api.etherscan.io/v2/api?chainid=11155111",
+          browserURL: "https://sepolia.etherscan.io",
+        },
+      },
+      {
         network: "baseSepolia",
         chainId: 84532,
         urls: {
-          apiURL: "https://api-sepolia.basescan.org/api",
+          apiURL: "https://api.etherscan.io/v2/api?chainid=84532",
           browserURL: "https://sepolia.basescan.org",
         },
       },
@@ -87,7 +95,7 @@ const config: HardhatUserConfig = {
         network: "base",
         chainId: 8453,
         urls: {
-          apiURL: "https://api.basescan.org/api",
+          apiURL: "https://api.etherscan.io/v2/api?chainid=8453",
           browserURL: "https://basescan.org",
         },
       },
@@ -95,7 +103,7 @@ const config: HardhatUserConfig = {
         network: "arbitrumSepolia",
         chainId: 421614,
         urls: {
-          apiURL: "https://api-sepolia.arbiscan.io/api",
+          apiURL: "https://api.etherscan.io/v2/api?chainid=421614",
           browserURL: "https://sepolia.arbiscan.io",
         },
       },
@@ -103,8 +111,24 @@ const config: HardhatUserConfig = {
         network: "arbitrum",
         chainId: 42161,
         urls: {
-          apiURL: "https://api.arbiscan.io/api",
+          apiURL: "https://api.etherscan.io/v2/api?chainid=42161",
           browserURL: "https://arbiscan.io",
+        },
+      },
+      {
+        network: "polygon",
+        chainId: 137,
+        urls: {
+          apiURL: "https://api.etherscan.io/v2/api?chainid=137",
+          browserURL: "https://polygonscan.com",
+        },
+      },
+      {
+        network: "optimism",
+        chainId: 10,
+        urls: {
+          apiURL: "https://api.etherscan.io/v2/api?chainid=10",
+          browserURL: "https://optimistic.etherscan.io",
         },
       },
       {
@@ -118,7 +142,7 @@ const config: HardhatUserConfig = {
     ],
   },
   sourcify: {
-    enabled: false,
+    enabled: true,
   },
 };
 

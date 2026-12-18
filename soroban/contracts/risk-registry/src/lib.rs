@@ -1,8 +1,8 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env,
-    String, Symbol, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, Address,
+    BytesN, Env, String, Symbol, Vec,
 };
 
 // ─── TTL Configuration ──────────────────────────────────────────────
@@ -28,11 +28,14 @@ const CONTRACT_VERSION: u32 = 2;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
     Admin,
+    PendingAdmin,
     Initialized,
+    Paused,
     Version,
     Governance,
     Publisher(Address),
     Record(BytesN<32>, Symbol),
+    RecordRevision(BytesN<32>, Symbol, u32),
 }
 
 // ─── Risk Record ────────────────────────────────────────────────────
@@ -112,6 +115,34 @@ pub struct ContractUpgraded {
 }
 
 #[contractevent]
+pub struct RegistryPaused {
+    #[topic]
+    pub admin: Address,
+}
+
+#[contractevent]
+pub struct RegistryUnpaused {
+    #[topic]
+    pub admin: Address,
+}
+
+#[contractevent]
+pub struct AdminTransferProposed {
+    #[topic]
+    pub current_admin: Address,
+    #[topic]
+    pub pending_admin: Address,
+}
+
+#[contractevent]
+pub struct AdminTransferAccepted {
+    #[topic]
+    pub old_admin: Address,
+    #[topic]
+    pub new_admin: Address,
+}
+
+#[contractevent]
 pub struct RiskPublished {
     #[topic]
     pub asset_id: BytesN<32>,
@@ -146,7 +177,11 @@ pub enum RegistryError {
     StaleTimestamp = 10,
     InvalidVersion = 11,
     BatchTooLarge = 12,
-    GovernanceNotSet = 12,
+    GovernanceNotSet = 13,
+    InvalidVerdict = 14,
+    ContractPaused = 15,
+    NoPendingAdmin = 16,
+    InvalidAdmin = 17,
 }
 
 // ─── Contract ───────────────────────────────────────────────────────
@@ -181,10 +216,49 @@ fn require_initialized(env: &Env) -> Result<(), RegistryError> {
     }
 }
 
-// ─── Bounds Validation ──────────────────────────────────────────────
+fn require_admin(env: &Env) -> Result<Address, RegistryError> {
+    let admin: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .ok_or(RegistryError::NotInitialized)?;
+    admin.require_auth();
+    Ok(admin)
+}
+
+fn require_not_paused(env: &Env) -> Result<(), RegistryError> {
+    let paused = env
+        .storage()
+        .instance()
+        .get::<DataKey, bool>(&DataKey::Paused)
+        .unwrap_or(false);
+    if paused {
+        Err(RegistryError::ContractPaused)
+    } else {
+        Ok(())
+    }
+}
+
+// ─── Bounds & Verdict Validation ────────────────────────────────────
+fn validate_verdict(verdict: &Symbol) -> Result<(), RegistryError> {
+    if *verdict == symbol_short!("ALLOW")
+        || *verdict == symbol_short!("WARN")
+        || *verdict == symbol_short!("BLOCK")
+        || *verdict == symbol_short!("LOW")
+        || *verdict == symbol_short!("MEDIUM")
+        || *verdict == symbol_short!("HIGH")
+        || *verdict == symbol_short!("CRITICAL")
+    {
+        Ok(())
+    } else {
+        Err(RegistryError::InvalidVerdict)
+    }
+}
+
 fn validate_bounds(
     score: u32,
     confidence_bps: u32,
+    verdict: &Symbol,
     asset_label: &String,
     evidence_uri: &String,
     updated_at: u64,
@@ -196,6 +270,7 @@ fn validate_bounds(
     if confidence_bps > MAX_CONFIDENCE_BPS {
         return Err(RegistryError::InvalidConfidence);
     }
+    validate_verdict(verdict)?;
     if asset_label.len() > MAX_ASSET_LABEL_BYTES {
         return Err(RegistryError::InvalidAssetLabel);
     }
@@ -228,6 +303,7 @@ impl RiskRegistry {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Initialized, &true);
+        env.storage().instance().set(&DataKey::Paused, &false);
         env.storage()
             .instance()
             .set(&DataKey::Version, &CONTRACT_VERSION);
@@ -254,8 +330,7 @@ impl RiskRegistry {
         authorized: bool,
     ) -> Result<(), RegistryError> {
         require_initialized(&env)?;
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        admin.require_auth();
+        let _admin = require_admin(&env)?;
         let key = DataKey::Publisher(publisher.clone());
 
         if authorized {
@@ -273,14 +348,82 @@ impl RiskRegistry {
         Ok(())
     }
 
+    /// Pause all risk record publications. Only callable by admin.
+    pub fn pause(env: Env) -> Result<(), RegistryError> {
+        require_initialized(&env)?;
+        let admin = require_admin(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &true);
+        bump_instance_ttl(&env);
+        RegistryPaused { admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Resume risk record publications. Only callable by admin.
+    pub fn unpause(env: Env) -> Result<(), RegistryError> {
+        require_initialized(&env)?;
+        let admin = require_admin(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &false);
+        bump_instance_ttl(&env);
+        RegistryUnpaused { admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Initiate a two-step admin transfer. Only callable by the current admin.
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), RegistryError> {
+        require_initialized(&env)?;
+        let current_admin = require_admin(&env)?;
+        if new_admin == current_admin {
+            return Err(RegistryError::InvalidAdmin);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        bump_instance_ttl(&env);
+
+        AdminTransferProposed {
+            current_admin,
+            pending_admin: new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Complete a pending two-step admin transfer. Only callable by the pending admin.
+    pub fn accept_admin(env: Env) -> Result<(), RegistryError> {
+        require_initialized(&env)?;
+        let pending_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(RegistryError::NoPendingAdmin)?;
+        pending_admin.require_auth();
+
+        let old_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(RegistryError::NotInitialized)?;
+
+        env.storage().instance().set(&DataKey::Admin, &pending_admin);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        bump_instance_ttl(&env);
+
+        AdminTransferAccepted {
+            old_admin,
+            new_admin: pending_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     /// Set the governance contract address. Only callable by admin.
     pub fn set_governance(
         env: Env,
         new_governance: Address,
     ) -> Result<(), RegistryError> {
         require_initialized(&env)?;
-        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        admin.require_auth();
+        let admin = require_admin(&env)?;
 
         let old_governance: Address = env
             .storage()
@@ -332,8 +475,8 @@ impl RiskRegistry {
     }
 
     /// Publish or update a risk record for an asset on a specific network.
-    /// Enforces all bounds, validates publisher, checks staleness.
-    /// Returns the newly-created RiskRecord.
+    /// Enforces pause guard, publisher auth, verdict allowlist, and all bounds.
+    /// Indexes both the latest record and its immutable historical revision.
     #[allow(clippy::too_many_arguments)]
     pub fn publish_risk(
         env: Env,
@@ -349,6 +492,7 @@ impl RiskRegistry {
         updated_at: u64,
     ) -> Result<RiskRecord, RegistryError> {
         require_initialized(&env)?;
+        require_not_paused(&env)?;
         publisher.require_auth();
 
         // Auth check
@@ -356,10 +500,11 @@ impl RiskRegistry {
             return Err(RegistryError::UnauthorizedPublisher);
         }
 
-        // Bounds validation
+        // Bounds and canonical verdict validation
         validate_bounds(
             score,
             confidence_bps,
+            &verdict,
             &asset_label,
             &evidence_uri,
             updated_at,
@@ -382,7 +527,7 @@ impl RiskRegistry {
     }
 
     /// Publish a bounded batch of risk records in a single transaction.
-    /// Enforces MAX_BATCH_SIZE and validates every record before any write,
+    /// Enforces pause guard, MAX_BATCH_SIZE, and validates every record before any write,
     /// so an invalid record rolls back the whole batch atomically.
     pub fn publish_batch(
         env: Env,
@@ -390,6 +535,7 @@ impl RiskRegistry {
         records: Vec<RiskRecordInput>,
     ) -> Result<Vec<RiskRecord>, RegistryError> {
         require_initialized(&env)?;
+        require_not_paused(&env)?;
         publisher.require_auth();
 
         if !Self::is_publisher(env.clone(), publisher.clone()) {
@@ -407,6 +553,7 @@ impl RiskRegistry {
             validate_bounds(
                 input.score,
                 input.confidence_bps,
+                &input.verdict,
                 &input.asset_label,
                 &input.evidence_uri,
                 input.updated_at,
@@ -422,7 +569,8 @@ impl RiskRegistry {
         Ok(published)
     }
 
-    /// Persist a single record, chaining prev_report_hash and bumping revision.
+    /// Persist a single record, chaining prev_report_hash, bumping revision,
+    /// and indexing the immutable historical revision in persistent storage.
     fn write_record(
         env: &Env,
         publisher: &Address,
@@ -431,10 +579,14 @@ impl RiskRegistry {
         let key = DataKey::Record(input.asset_id.clone(), input.network.clone());
 
         // Chain to previous revision if one exists (genesis uses zero bytes).
-        let (prev_report_hash, revision) = match env.storage().persistent().get::<DataKey, RiskRecord>(&key) {
-            Some(prev) => (prev.report_hash, prev.revision.saturating_add(1)),
-            None => (BytesN::from_array(env, &[0u8; 32]), 1u32),
-        };
+        let (prev_report_hash, revision) =
+            match env.storage().persistent().get::<DataKey, RiskRecord>(&key) {
+                Some(prev) => (prev.report_hash, prev.revision.saturating_add(1)),
+                None => (BytesN::from_array(env, &[0u8; 32]), 1u32),
+            };
+
+        let revision_key =
+            DataKey::RecordRevision(input.asset_id.clone(), input.network.clone(), revision);
 
         let record = RiskRecord {
             asset_id: input.asset_id,
@@ -455,6 +607,9 @@ impl RiskRegistry {
 
         env.storage().persistent().set(&key, &record);
         bump_record_ttl(env, &key);
+
+        env.storage().persistent().set(&revision_key, &record);
+        bump_record_ttl(env, &revision_key);
 
         RiskPublished {
             asset_id: record.asset_id.clone(),
@@ -488,7 +643,7 @@ impl RiskRegistry {
         authorized
     }
 
-    /// Fetch the current risk record for an asset/network pair.
+    /// Fetch the current (latest) risk record for an asset/network pair.
     pub fn get_risk(
         env: Env,
         asset_id: BytesN<32>,
@@ -502,6 +657,43 @@ impl RiskRegistry {
         record
     }
 
+    /// Fetch a specific historical risk record revision for an asset/network pair.
+    pub fn get_risk_revision(
+        env: Env,
+        asset_id: BytesN<32>,
+        network: Symbol,
+        revision: u32,
+    ) -> Option<RiskRecord> {
+        let key = DataKey::RecordRevision(asset_id, network, revision);
+        let record = env.storage().persistent().get::<DataKey, RiskRecord>(&key);
+        if record.is_some() {
+            bump_record_ttl(&env, &key);
+        }
+        record
+    }
+
+    /// Return the current admin address.
+    pub fn admin(env: Env) -> Result<Address, RegistryError> {
+        require_initialized(&env)?;
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(RegistryError::NotInitialized)
+    }
+
+    /// Return the pending admin address if a two-step transfer is in flight.
+    pub fn pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Return whether publications are currently paused.
+    pub fn is_paused(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get::<DataKey, bool>(&DataKey::Paused)
+            .unwrap_or(false)
+    }
+
     /// Return the current contract version.
     pub fn version(env: Env) -> u32 {
         env.storage()
@@ -510,6 +702,6 @@ impl RiskRegistry {
             .unwrap_or(CONTRACT_VERSION)
     }
 }
-        // Compute vers
 
-/* … truncated 4784 chars — edit only what you need near the top … */
+#[cfg(test)]
+mod test;

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+
 /// @title CryptaraTimelock
 /// @notice Timelock controller for privileged policy contract changes.
 ///         Put contract upgrades and privileged parameter changes behind multi-party
 ///         authorization and a mandatory delay, with a published, verifiable pending-change queue.
-contract CryptaraTimelock {
+contract CryptaraTimelock is ReentrancyGuard {
     struct Proposal {
         bytes32 id;
         address proposer;
@@ -80,6 +82,7 @@ contract CryptaraTimelock {
     error Paused();
     error EmergencyAdminOnly();
     error OnlySelf();
+    error ExecutionFailed();
 
     modifier whenNotPaused() {
         if (paused) revert Paused();
@@ -117,6 +120,7 @@ contract CryptaraTimelock {
 
         for (uint256 i = 0; i < _signers.length; i++) {
             if (_signers[i] == address(0)) revert ZeroAddress();
+            if (isSigner[_signers[i]]) revert DuplicateSigner();
             isSigner[_signers[i]] = true;
         }
         signers = _signers;
@@ -183,7 +187,9 @@ contract CryptaraTimelock {
         emit ProposalSigned(proposalId, msg.sender, p.signatureCount, threshold);
     }
 
-    function execute(bytes32 proposalId) external {
+    receive() external payable {}
+
+    function execute(bytes32 proposalId) external payable nonReentrant {
         Proposal storage p = proposals[proposalId];
         if (p.createdAt == 0) revert ProposalNotFound();
         if (paused && !_isUnpauseProposal(p.target, p.selector)) revert Paused();
@@ -193,11 +199,11 @@ contract CryptaraTimelock {
         if (block.timestamp > p.effectiveAt + GRACE_PERIOD) revert ProposalExpired();
 
         // Re-verify quorum against the *current* active signer set and threshold.
-        // Signatures from signers removed after proposal creation must not count.
+        // Signatures from removed signers do not count, while newly rotated-in
+        // signers who signed the proposal are counted.
         uint256 activeSignatures = 0;
-        address[] storage creationSigners = p.signersAtCreation;
-        for (uint256 i = 0; i < creationSigners.length; i++) {
-            address s = creationSigners[i];
+        for (uint256 i = 0; i < signers.length; i++) {
+            address s = signers[i];
             if (p.hasSigned[s] && isSigner[s]) {
                 activeSignatures += 1;
             }
@@ -206,9 +212,18 @@ contract CryptaraTimelock {
 
         p.executed = true;
 
-        // Low-level call to target with selector + payload
-        (bool success, ) = p.target.call(abi.encodePacked(p.selector, p.payload));
-        require(success, "Timelock: call failed");
+        // Low-level call to target with selector + payload and forwarded ETH value.
+        (bool success, bytes memory ret) = p.target.call{value: msg.value}(
+            abi.encodePacked(p.selector, p.payload)
+        );
+        if (!success) {
+            if (ret.length > 0) {
+                assembly {
+                    revert(add(ret, 32), mload(ret))
+                }
+            }
+            revert ExecutionFailed();
+        }
 
         emit ProposalExecuted(proposalId, msg.sender, p.target, p.selector);
     }
@@ -246,21 +261,59 @@ contract CryptaraTimelock {
         return (p.id, p.proposer, p.target, p.selector, p.payloadHash, p.createdAt, p.effectiveAt, p.delaySecs, p.executed, p.cancelled, p.signatureCount);
     }
 
-    function getPendingQueue() external view returns (PendingChange[] memory) {
+    function _isPending(Proposal storage p) internal view returns (bool) {
+        return !p.executed && !p.cancelled && block.timestamp <= p.effectiveAt + GRACE_PERIOD;
+    }
+
+    function getPendingCount() external view returns (uint256) {
         uint256 len = proposalQueue.length;
         uint256 count = 0;
         for (uint256 i = 0; i < len; i++) {
-            Proposal storage p = proposals[proposalQueue[i]];
-            if (!p.executed && !p.cancelled) {
+            if (_isPending(proposals[proposalQueue[i]])) {
                 count += 1;
             }
         }
+        return count;
+    }
 
-        PendingChange[] memory queue = new PendingChange[](count);
-        uint256 idx = 0;
+    function getPendingQueue() external view returns (PendingChange[] memory) {
+        return _getPendingQueueRange(0, proposalQueue.length);
+    }
+
+    function getPendingQueue(uint256 offset, uint256 limit) external view returns (PendingChange[] memory) {
+        return _getPendingQueueRange(offset, limit);
+    }
+
+    function _getPendingQueueRange(uint256 offset, uint256 limit) internal view returns (PendingChange[] memory) {
+        uint256 len = proposalQueue.length;
+        if (limit == 0) {
+            return new PendingChange[](0);
+        }
+
+        uint256 totalPending = 0;
         for (uint256 i = 0; i < len; i++) {
+            if (_isPending(proposals[proposalQueue[i]])) {
+                totalPending += 1;
+            }
+        }
+
+        if (offset >= totalPending) {
+            return new PendingChange[](0);
+        }
+
+        uint256 remaining = totalPending - offset;
+        uint256 pageSize = remaining < limit ? remaining : limit;
+        PendingChange[] memory queue = new PendingChange[](pageSize);
+
+        uint256 seen = 0;
+        uint256 idx = 0;
+        for (uint256 i = 0; i < len && idx < pageSize; i++) {
             Proposal storage p = proposals[proposalQueue[i]];
-            if (p.executed || p.cancelled) continue;
+            if (!_isPending(p)) continue;
+            if (seen < offset) {
+                seen += 1;
+                continue;
+            }
             queue[idx] = PendingChange({
                 id: p.id,
                 target: p.target,
