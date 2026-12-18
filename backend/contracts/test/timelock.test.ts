@@ -234,4 +234,111 @@ describe("CryptaraTimelock", function () {
       expect(parsed!.args.payloadHash).to.equal(payloadHash);
     });
   });
+
+  describe("Execution and safety hardening (#218)", function () {
+    it("should reject duplicate or zero-address signers in constructor", async function () {
+      const [signerA, signerB, emergency] = await ethers.getSigners();
+      const Timelock = await ethers.getContractFactory("CryptaraTimelock");
+
+      await expect(
+        Timelock.deploy(
+          [signerA.address, signerA.address],
+          2,
+          24 * 3600,
+          30 * 86400,
+          emergency.address
+        )
+      ).to.be.revertedWithCustomError(Timelock, "DuplicateSigner");
+
+      await expect(
+        Timelock.deploy(
+          [signerA.address, ethers.ZeroAddress],
+          2,
+          24 * 3600,
+          30 * 86400,
+          emergency.address
+        )
+      ).to.be.revertedWithCustomError(Timelock, "ZeroAddress");
+
+      // Valid distinct signers succeed
+      const valid = await Timelock.deploy(
+        [signerA.address, signerB.address],
+        2,
+        24 * 3600,
+        30 * 86400,
+        emergency.address
+      );
+      await valid.waitForDeployment();
+      expect(await valid.threshold()).to.equal(2);
+    });
+
+    it("should count newly rotated-in signers toward execution quorum", async function () {
+      const { timelock, signerA, signerB, outsider, target } = await loadFixture(deployFixture);
+      const selector = "0x12345678";
+      const payload = "0x010203";
+      const id = await timelock.connect(signerA).propose.staticCall(target.address, selector, payload, 24 * 3600);
+      await timelock.connect(signerA).propose(target.address, selector, payload, 24 * 3600);
+      await timelock.connect(signerA).sign(id);
+
+      // Rotate signer set to include `outsider` and drop `signerB` and `signerC`.
+      await timelock.connect(signerA).setSigners([signerA.address, outsider.address], 2);
+      await timelock.connect(outsider).sign(id);
+
+      await time.increase(24 * 3600 + 1);
+      await expect(timelock.execute(id)).to.emit(timelock, "ProposalExecuted");
+    });
+
+    it("should forward msg.value and bubble target revert data on execute", async function () {
+      const { timelock, signerA, signerB, target } = await loadFixture(deployFixture);
+      const valueToSend = ethers.parseEther("0.1");
+      const balanceBefore = await ethers.provider.getBalance(target.address);
+
+      const idOk = await timelock.connect(signerA).propose.staticCall(target.address, "0x12345678", "0x", 24 * 3600);
+      await timelock.connect(signerA).propose(target.address, "0x12345678", "0x", 24 * 3600);
+      await timelock.connect(signerA).sign(idOk);
+      await timelock.connect(signerB).sign(idOk);
+      await time.increase(24 * 3600 + 1);
+
+      await expect(timelock.execute(idOk, { value: valueToSend })).to.emit(timelock, "ProposalExecuted");
+      expect(await ethers.provider.getBalance(target.address)).to.equal(balanceBefore + valueToSend);
+
+      // Calling a reverting method on timelock itself bubbles the exact custom error (EmergencyAdminOnly).
+      const pauseSelector = timelock.interface.getFunction("pause")!.selector;
+      const idFail = await timelock.connect(signerA).propose.staticCall(await timelock.getAddress(), pauseSelector, "0x", 24 * 3600);
+      await timelock.connect(signerA).propose(await timelock.getAddress(), pauseSelector, "0x", 24 * 3600);
+      await timelock.connect(signerA).sign(idFail);
+      await timelock.connect(signerB).sign(idFail);
+      await time.increase(24 * 3600 + 1);
+
+      await expect(timelock.execute(idFail)).to.be.revertedWithCustomError(timelock, "EmergencyAdminOnly");
+    });
+
+    it("should paginate getPendingQueue and exclude expired proposals past GRACE_PERIOD", async function () {
+      const { timelock, signerA, signerB, target } = await loadFixture(deployFixture);
+      const sel = "0x12345678";
+
+      const id1 = await timelock.connect(signerA).propose.staticCall(target.address, sel, "0x01", 24 * 3600);
+      await timelock.connect(signerA).propose(target.address, sel, "0x01", 24 * 3600);
+      const id2 = await timelock.connect(signerB).propose.staticCall(target.address, sel, "0x02", 24 * 3600);
+      await timelock.connect(signerB).propose(target.address, sel, "0x02", 24 * 3600);
+      const id3 = await timelock.connect(signerA).propose.staticCall(target.address, sel, "0x03", 20 * 86400);
+      await timelock.connect(signerA).propose(target.address, sel, "0x03", 20 * 86400);
+
+      const page1 = await timelock["getPendingQueue(uint256,uint256)"](0, 2);
+      expect(page1.length).to.equal(2);
+      expect(page1[0].id).to.equal(id1);
+      expect(page1[1].id).to.equal(id2);
+
+      const page2 = await timelock["getPendingQueue(uint256,uint256)"](2, 2);
+      expect(page2.length).to.equal(1);
+      expect(page2[0].id).to.equal(id3);
+
+      // Advance past grace period of id1 & id2 (1 day + 14 days = 15 days), while id3 (20 days) remains pending.
+      await time.increase(16 * 86400);
+      expect(await timelock.getPendingCount()).to.equal(1);
+      const activeQueue = await timelock["getPendingQueue()"]();
+      expect(activeQueue.length).to.equal(1);
+      expect(activeQueue[0].id).to.equal(id3);
+    });
+  });
 });
