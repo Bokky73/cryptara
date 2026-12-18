@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Script from "next/script";
 import "@rainbow-me/rainbowkit/styles.css";
 import "./globals.css";
+import "@/styles/print.css";
 import { Web3Provider } from "@/providers/Web3Provider";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { requestLocale } from "@/i18n/server";
@@ -15,9 +16,12 @@ export const metadata: Metadata = {
   title: "Cryptara | AI Crypto Guardian",
   description: "Multi-agent crypto portfolio intelligence and user-authorized execution for GOAT Network.",
   icons: {
-    icon: "/brand/logo.png",
+    icon: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
     shortcut: "/brand/logo.png",
-    apple: "/brand/logo.png",
+    apple: "/icons/icon-192.png",
   },
   manifest: "/manifest.webmanifest",
   themeColor: [
