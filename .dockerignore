@@ -33,3 +33,16 @@ frontend/.env.*
 # Release manifests and local dev outputs
 release-manifests
 artifacts/provenance
+
+# Not needed in the image
+packages/*/node_modules
+packages/*/dist
+backend/contracts/artifacts
+backend/contracts/cache
+**/*.test.ts
+**/*.test.tsx
+**/*.test.mjs
+frontend/tests
+frontend/e2e
+scripts/tests
+.gitleaks.toml
