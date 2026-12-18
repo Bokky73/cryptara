@@ -764,3 +764,32 @@ export class CryptaraEventIngestor {
     return results;
   }
 }
+
+/**
+ * Selects the durable Postgres store in production and falls back to the
+ * local JSON file store only for local dev/test environments.
+ */
+export function createStellarEventStore(options: {
+  db?: PostgresQueryable;
+  filePath?: string;
+  isProduction?: boolean;
+}): StellarEventStore {
+  const isProduction =
+    options.isProduction ?? process.env.NODE_ENV === "production";
+  if (isProduction) {
+    if (!options.db) {
+      throw new StellarDataLayerError(
+        "rpc_error",
+        "Postgres storage adapter is required for Soroban event checkpoints in production.",
+        false,
+      );
+    }
+    return new PostgresStellarEventStore(options.db);
+  }
+  if (options.db) {
+    return new PostgresStellarEventStore(options.db);
+  }
+  return new JsonFileStellarEventStore(
+    options.filePath ?? "./data/stellar-event-checkpoints.json",
+  );
+}
