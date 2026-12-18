@@ -62,6 +62,7 @@ contract CryptaraTimelock is ReentrancyGuard {
     event ProposalExecuted(bytes32 indexed id, address indexed executor, address target, bytes4 selector);
     event ProposalCancelled(bytes32 indexed id, address indexed canceller, address target);
     event EmergencyPauseSet(bool paused, address indexed by, uint256 timestamp);
+    event EmergencyAdminUpdated(address indexed oldAdmin, address indexed newAdmin);
 
     error AlreadyInitialized();
     error Unauthorized();
@@ -80,10 +81,16 @@ contract CryptaraTimelock is ReentrancyGuard {
     error ZeroHash();
     error Paused();
     error EmergencyAdminOnly();
+    error OnlySelf();
     error ExecutionFailed();
 
     modifier whenNotPaused() {
         if (paused) revert Paused();
+        _;
+    }
+
+    modifier onlySelf() {
+        if (msg.sender != address(this)) revert OnlySelf();
         _;
     }
 
@@ -125,12 +132,17 @@ contract CryptaraTimelock is ReentrancyGuard {
         emit SignersUpdated(_signers, _threshold);
     }
 
+    function _isUnpauseProposal(address target, bytes4 selector) internal view returns (bool) {
+        return target == address(this) && selector == this.unpause.selector;
+    }
+
     function propose(
         address target,
         bytes4 selector,
         bytes calldata payload,
         uint256 delaySecs
-    ) external whenNotPaused onlySigner returns (bytes32) {
+    ) external onlySigner returns (bytes32) {
+        if (paused && !_isUnpauseProposal(target, selector)) revert Paused();
         if (target == address(0)) revert ZeroAddress();
         if (selector == bytes4(0)) revert ZeroHash();
         if (delaySecs < minDelay || delaySecs > maxDelay) revert InvalidDelay();
@@ -161,9 +173,10 @@ contract CryptaraTimelock is ReentrancyGuard {
         return id;
     }
 
-    function sign(bytes32 proposalId) external whenNotPaused onlySigner {
+    function sign(bytes32 proposalId) external onlySigner {
         Proposal storage p = proposals[proposalId];
         if (p.createdAt == 0) revert ProposalNotFound();
+        if (paused && !_isUnpauseProposal(p.target, p.selector)) revert Paused();
         if (p.executed) revert ProposalAlreadyExecuted();
         if (p.cancelled) revert ProposalAlreadyCancelled();
         if (p.hasSigned[msg.sender]) revert DuplicateSigner();
@@ -176,9 +189,10 @@ contract CryptaraTimelock is ReentrancyGuard {
 
     receive() external payable {}
 
-    function execute(bytes32 proposalId) external payable whenNotPaused nonReentrant {
+    function execute(bytes32 proposalId) external payable nonReentrant {
         Proposal storage p = proposals[proposalId];
         if (p.createdAt == 0) revert ProposalNotFound();
+        if (paused && !_isUnpauseProposal(p.target, p.selector)) revert Paused();
         if (p.executed) revert ProposalAlreadyExecuted();
         if (p.cancelled) revert ProposalAlreadyCancelled();
         if (block.timestamp < p.effectiveAt) revert ProposalNotReady();
@@ -317,7 +331,7 @@ contract CryptaraTimelock is ReentrancyGuard {
         return queue;
     }
 
-    function setSigners(address[] calldata _signers, uint256 _threshold) external onlySigner {
+    function setSigners(address[] calldata _signers, uint256 _threshold) external onlySelf {
         if (_signers.length < MIN_SIGNERS) revert InvalidSignerCount();
         if (_threshold < MIN_SIGNERS || _threshold > _signers.length) revert InvalidThreshold();
 
@@ -335,7 +349,7 @@ contract CryptaraTimelock is ReentrancyGuard {
         emit SignersUpdated(_signers, _threshold);
     }
 
-    function setDelays(uint256 _minDelay, uint256 _maxDelay) external onlySigner {
+    function setDelays(uint256 _minDelay, uint256 _maxDelay) external onlySelf {
         if (_minDelay < MIN_DELAY_SECS || _minDelay > MAX_DELAY_SECS) revert InvalidDelay();
         if (_maxDelay < MIN_DELAY_SECS || _maxDelay > MAX_DELAY_SECS) revert InvalidDelay();
         if (_minDelay > _maxDelay) revert InvalidDelay();
@@ -344,12 +358,19 @@ contract CryptaraTimelock is ReentrancyGuard {
         emit DelayUpdated(_minDelay, _maxDelay);
     }
 
+    function setEmergencyAdmin(address _newEmergencyAdmin) external onlySelf {
+        if (_newEmergencyAdmin == address(0)) revert ZeroAddress();
+        address oldAdmin = emergencyAdmin;
+        emergencyAdmin = _newEmergencyAdmin;
+        emit EmergencyAdminUpdated(oldAdmin, _newEmergencyAdmin);
+    }
+
     function pause() external onlyEmergencyAdmin {
         paused = true;
         emit EmergencyPauseSet(true, msg.sender, block.timestamp);
     }
 
-    function unpause() external onlyEmergencyAdmin {
+    function unpause() external onlySelf {
         paused = false;
         emit EmergencyPauseSet(false, msg.sender, block.timestamp);
     }
