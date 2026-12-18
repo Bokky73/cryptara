@@ -492,7 +492,9 @@ impl PolicyContract {
         decision_hash
     }
 
-    pub fn revoke_policy(env: Env, decision_hash: BytesN<32>) {
+    pub fn revoke_policy(env: Env, caller: Address, decision_hash: BytesN<32>) {
+        caller.require_auth();
+
         let key = DataKey::PolicyDecision(decision_hash.clone());
         let mut decision: PolicyDecision = match env.storage().persistent().get(&key) {
             Some(d) => d,
@@ -505,12 +507,12 @@ impl PolicyContract {
             .get(&DataKey::EmergencyAdmin)
             .unwrap();
         let agent: Address = env.storage().instance().get(&DataKey::Agent).unwrap();
-        let is_authorised = env.current_contract_address() == owner
-            || env.current_contract_address() == emergency
-            || env.current_contract_address() == decision.user
-            || env.current_contract_address() == agent;
-        if !is_authorised {
-            decision.user.require_auth();
+        let is_authorized = caller == decision.user
+            || caller == owner
+            || caller == emergency
+            || caller == agent;
+        if !is_authorized {
+            panic_with_error!(&env, PolicyError::Unauthorized);
         }
         decision.revoked = true;
         env.storage().persistent().set(&key, &decision);
