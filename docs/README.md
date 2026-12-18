@@ -23,6 +23,14 @@ Welcome to the central documentation directory for Cryptara.
 
 ---
 
+## 🧭 Contributor Guides
+
+- [guides/ADDING_AN_INSIGHTS_MODULE.md](guides/ADDING_AN_INSIGHTS_MODULE.md) — Adding a research Insights module end-to-end: analyzer, API route, page, tests, docs, OpenAPI.
+- [guides/ADDING_A_CHAIN_OR_PROVIDER.md](guides/ADDING_A_CHAIN_OR_PROVIDER.md) — Adding an EVM chain or a Stellar DEX/AMM data provider: every touchpoint and checklist.
+- [runbooks/database-pitr-and-rollback-drill.md](runbooks/database-pitr-and-rollback-drill.md) — PostgreSQL point-in-time recovery, zero-downtime migration rollback and the quarterly drill.
+
+---
+
 ## 💳 Payment & Monetization
 
 - [x402-payment-walkthrough.md](x402-payment-walkthrough.md) — Multi-chain x402 payment protocol walkthrough (EVM + Stellar).

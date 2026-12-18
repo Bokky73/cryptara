@@ -16,6 +16,10 @@ This document records the runtime boundary used during the Stellar integration. 
 | Storage/history | Several EVM-shaped address/hash fields | Storage adapter and history APIs | Network-aware canonical addresses, hashes, ledgers and event IDs |
 | UI | Some `0x`, gas and EVM-network copy | Shared cards, agent timeline and risk report presentation | Stellar network, issuer, partial valuation and explorer presentation |
 
+> **Adding a chain or provider?** Follow
+> [guides/ADDING_A_CHAIN_OR_PROVIDER.md](guides/ADDING_A_CHAIN_OR_PROVIDER.md)
+> for every file to touch, then update the table above.
+
 ## Invariants during integration
 
 1. Chain-neutral modules must not import a wallet signer or silently select a network.

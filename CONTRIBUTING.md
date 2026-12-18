@@ -52,6 +52,11 @@ RUSTC="$(rustup which rustc)" stellar contract build --manifest-path soroban/Car
 
 Never commit a Stellar secret key, signed XDR, provider credential, or production wallet seed. User transactions must be signed only by the connected wallet.
 
+## Contributor guides
+
+- Adding a research Insights module: [docs/guides/ADDING_AN_INSIGHTS_MODULE.md](docs/guides/ADDING_AN_INSIGHTS_MODULE.md)
+- Adding an EVM chain or a Stellar DEX/AMM provider: [docs/guides/ADDING_A_CHAIN_OR_PROVIDER.md](docs/guides/ADDING_A_CHAIN_OR_PROVIDER.md)
+
 ## Accessibility
 
 Cryptara targets WCAG 2.2 AA across core flows (scan, wallet, risk
