@@ -34,14 +34,24 @@ export interface VerifiedSettlementContext extends SettlementContext {
   verified: true;
 }
 
+export const MAX_SETTLEMENT_CONTEXT_AGE_MS = 5 * 60 * 1000;
+export const MAX_SETTLEMENT_CLOCK_SKEW_MS = 30 * 1000;
+
 let cachedSecret: Buffer | null = null;
+
+/** Clear the cached HMAC secret (intended for unit tests). */
+export function resetSettlementSecretCache(): void {
+  cachedSecret = null;
+}
 
 /**
  * Resolve the server-only HMAC secret used to sign settlement contexts.
  *
- * The secret is read from the environment. If no secret is configured (e.g.
- * local development), an ephemeral per-process secret is generated. The secret
- * is never logged.
+ * In production (`NODE_ENV === "production"` or `VERCEL_ENV === "production"`),
+ * `X402_SETTLEMENT_SECRET` (or `X402_INTERNAL_HMAC_SECRET`) MUST be configured
+ * with at least 32 bytes; otherwise this throws a fatal configuration error.
+ * In non-production environments, an ephemeral per-process secret is generated.
+ * The secret is never logged.
  */
 function getSettlementSecret(): Buffer {
   if (cachedSecret) {
@@ -53,14 +63,24 @@ function getSettlementSecret(): Buffer {
     process.env.X402_INTERNAL_HMAC_SECRET ??
     "";
 
-  if (envSecret.length >= 32) {
+  if (Buffer.byteLength(envSecret, "utf8") >= 32) {
     cachedSecret = Buffer.from(envSecret, "utf8");
-  } else {
-    // Ephemeral fallback for dev/test. Signatures will not survive a restart,
-    // which is acceptable because settlement contexts are short-lived.
-    cachedSecret = randomBytes(32);
+    return cachedSecret;
   }
 
+  const isProduction =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production";
+
+  if (isProduction) {
+    throw new Error(
+      "X402_SETTLEMENT_SECRET (min 32 bytes) is required in production.",
+    );
+  }
+
+  // Ephemeral fallback for dev/test. Signatures will not survive a restart,
+  // which is acceptable because settlement contexts are short-lived.
+  cachedSecret = randomBytes(32);
   return cachedSecret;
 }
 
@@ -122,6 +142,7 @@ function safeEqualHex(a: string, b: string): boolean {
 export function verifySettlementContext(
   payloadHeader: string | null | undefined,
   signatureHeader: string | null | undefined,
+  options: { maxAgeMs?: number; clockSkewMs?: number } = {},
 ): VerifiedSettlementContext | null {
   if (!payloadHeader || !signatureHeader) {
     return null;
@@ -145,8 +166,17 @@ export function verifySettlementContext(
     typeof parsed.payer !== "string" ||
     typeof parsed.txHash !== "string" ||
     typeof parsed.settledAt !== "number" ||
+    !Number.isFinite(parsed.settledAt) ||
     typeof parsed.requestBodyHash !== "string"
   ) {
+    return null;
+  }
+
+  const now = Date.now();
+  const maxAgeMs = options.maxAgeMs ?? MAX_SETTLEMENT_CONTEXT_AGE_MS;
+  const clockSkewMs = options.clockSkewMs ?? MAX_SETTLEMENT_CLOCK_SKEW_MS;
+
+  if (now - parsed.settledAt > maxAgeMs || parsed.settledAt - now > clockSkewMs) {
     return null;
   }
 

@@ -1,10 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
 
+type RateLimitSensitivity = "public_read" | "write" | "auth" | "kill_switch";
+type RateLimitFailPolicy = "open" | "closed";
+
 type RateLimitOptions = {
   limit: number;
   windowMs: number;
   namespace: string;
+  sensitivity?: RateLimitSensitivity;
+  failPolicy?: RateLimitFailPolicy;
 };
+
+export type RateLimitTelemetry = {
+  storeErrors: number;
+  storeTimeouts: number;
+  failOpenFallbacks: number;
+  failClosedRejections: number;
+};
+
+const telemetry: RateLimitTelemetry = {
+  storeErrors: 0,
+  storeTimeouts: 0,
+  failOpenFallbacks: 0,
+  failClosedRejections: 0,
+};
+
+export function getRateLimitTelemetry(): RateLimitTelemetry {
+  return { ...telemetry };
+}
+
+export function resetRateLimitTelemetry(): void {
+  telemetry.storeErrors = 0;
+  telemetry.storeTimeouts = 0;
+  telemetry.failOpenFallbacks = 0;
+  telemetry.failClosedRejections = 0;
+}
+
+export function resolveFailPolicy(options: Pick<RateLimitOptions, "sensitivity" | "failPolicy">): RateLimitFailPolicy {
+  if (options.failPolicy) return options.failPolicy;
+  if (options.sensitivity === "auth" || options.sensitivity === "kill_switch") {
+    return "closed";
+  }
+  return "open";
+}
 
 export type RateLimitResult = {
   allowed: boolean;
@@ -99,75 +137,114 @@ export class MemoryRateLimitStore implements RateLimitStore {
 }
 
 type RedisLike = {
-  incr(key: string): Promise<number>;
-  pexpire(key: string, ms: number): Promise<unknown>;
-  pttl(key: string): Promise<number>;
+  eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
 };
 
+const ATOMIC_RATE_LIMIT_LUA = `
+local count = redis.call("INCR", KEYS[1])
+local window = tonumber(ARGV[1])
+if count == 1 then
+  redis.call("PEXPIRE", KEYS[1], window)
+end
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl < 0 then
+  redis.call("PEXPIRE", KEYS[1], window)
+  ttl = window
+end
+return { count, ttl }
+`.trim();
+
+const REDIS_TIMEOUT_MS = 1_500;
+
+function buildRateLimitResult(count: number, ttl: number, limit: number, windowMs: number): RateLimitResult {
+  const safeTtl = ttl > 0 ? ttl : windowMs;
+  const now = Date.now();
+  const resetAt = now + safeTtl;
+  const allowed = count <= limit;
+  const remaining = Math.max(0, limit - count);
+  const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil(safeTtl / 1000));
+  return { allowed, limit, remaining, resetAt, retryAfterSeconds };
+}
+
+function parseEvalTuple(raw: unknown, fallbackWindowMs: number): [number, number] {
+  if (!Array.isArray(raw) || raw.length < 2) {
+    throw new Error("Unexpected Lua rate-limit script response");
+  }
+  const count = Number(raw[0]);
+  const ttl = Number(raw[1]);
+  if (!Number.isFinite(count) || count < 1) {
+    throw new Error("Invalid count returned from Lua rate-limit script");
+  }
+  return [count, Number.isFinite(ttl) && ttl > 0 ? ttl : fallbackWindowMs];
+}
+
 /**
- * Redis-backed store. Uses INCR + PEXPIRE for atomic increments with TTL.
- * The first increment in a window sets the expiry; subsequent increments
- * leave the existing TTL intact.
+ * Redis-backed store. Executes a single atomic Lua script (`EVAL`) that
+ * increments the key, sets `PEXPIRE` on first hit (or if TTL is missing),
+ * and returns `[count, pttl]` in 1 network round trip with zero immortal-key window.
  */
 export class RedisRateLimitStore implements RateLimitStore {
-  constructor(private readonly client: RedisLike) {}
+  constructor(
+    private readonly client: RedisLike,
+    private readonly timeoutMs: number = REDIS_TIMEOUT_MS,
+  ) {}
 
   async consume(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
-    const count = await this.client.incr(key);
-    if (count === 1) {
-      await this.client.pexpire(key, windowMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const raw = await Promise.race([
+        this.client.eval(ATOMIC_RATE_LIMIT_LUA, {
+          keys: [key],
+          arguments: [String(windowMs)],
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error(`Redis rate-limit request timed out after ${this.timeoutMs}ms`);
+            err.name = "TimeoutError";
+            reject(err);
+          }, this.timeoutMs);
+        }),
+      ]);
+      const [count, ttl] = parseEvalTuple(raw, windowMs);
+      return buildRateLimitResult(count, ttl, limit, windowMs);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
-    let ttl = await this.client.pttl(key);
-    if (ttl < 0) {
-      await this.client.pexpire(key, windowMs);
-      ttl = windowMs;
-    }
-    const now = Date.now();
-    const resetAt = now + ttl;
-    const allowed = count <= limit;
-    const remaining = Math.max(0, limit - count);
-    const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil(ttl / 1000));
-
-    return { allowed, limit, remaining, resetAt, retryAfterSeconds };
   }
 }
 
 /**
- * Upstash REST store. Uses the INCR command followed by PEXPIRE on first hit.
+ * Upstash REST store. Executes the atomic Lua rate-limit script in a single
+ * HTTP round trip with a bounded `AbortSignal.timeout(1500)`.
  */
 export class UpstashRateLimitStore implements RateLimitStore {
   constructor(
     private readonly url: string,
     private readonly token: string,
+    private readonly timeoutMs: number = REDIS_TIMEOUT_MS,
   ) {}
 
   private async command<T>(...args: (string | number)[]): Promise<T> {
-    const res = await fetch(`${this.url}/${args.map((a) => encodeURIComponent(String(a))).join("/")}`, {
-      headers: { Authorization: `Bearer ${this.token}` },
+    const res = await fetch(this.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(args),
       cache: "no-store",
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) throw new Error(`Upstash command failed: ${res.status}`);
-    const body = (await res.json()) as { result: T };
+    const body = (await res.json()) as { result: T; error?: string };
+    if (body.error) throw new Error(`Upstash command error: ${body.error}`);
     return body.result;
   }
 
   async consume(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
-    const count = await this.command<number>("INCR", key);
-    if (count === 1) {
-      await this.command("PEXPIRE", key, windowMs);
-    }
-    let ttl = await this.command<number>("PTTL", key);
-    if (ttl < 0) {
-      await this.command("PEXPIRE", key, windowMs);
-      ttl = windowMs;
-    }
-    const now = Date.now();
-    const resetAt = now + ttl;
-    const allowed = count <= limit;
-    const remaining = Math.max(0, limit - count);
-    const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil(ttl / 1000));
-
-    return { allowed, limit, remaining, resetAt, retryAfterSeconds };
+    const raw = await this.command<unknown>("EVAL", ATOMIC_RATE_LIMIT_LUA, 1, key, windowMs);
+    const [count, ttl] = parseEvalTuple(raw, windowMs);
+    return buildRateLimitResult(count, ttl, limit, windowMs);
   }
 }
 
@@ -333,13 +410,47 @@ export function checkRateLimitProfile(
   return checkRateLimit(request, rateLimitProfiles[profile]);
 }
 
-/** Async variant backed by the configured (possibly distributed) store. */
+/**
+ * Async variant backed by the configured (possibly distributed) store.
+ *
+ * Fail-open vs fail-closed policy on store error/timeout:
+ * - `auth` / `kill_switch` (or `failPolicy: "closed"`): fail-closed, returning
+ *   `allowed: false` and incrementing `failClosedRejections`.
+ * - `public_read` / `write` (or `failPolicy: "open"`, default): fail-open via
+ *   the bounded in-memory fallback store and increment `failOpenFallbacks`.
+ */
 export async function checkRateLimitAsync(
   request: Request | NextRequest,
   options: RateLimitOptions,
+  store: RateLimitStore = getRateLimitStore(),
 ): Promise<RateLimitResult> {
   const key = getClientKey(request, options.namespace);
-  return getRateLimitStore().consume(key, options.limit, options.windowMs);
+  try {
+    return await store.consume(key, options.limit, options.windowMs);
+  } catch (error) {
+    telemetry.storeErrors += 1;
+    const errName = error instanceof Error ? error.name : "";
+    const errMsg = error instanceof Error ? error.message.toLowerCase() : "";
+    if (errName === "TimeoutError" || errName === "AbortError" || errMsg.includes("timeout") || errMsg.includes("aborted")) {
+      telemetry.storeTimeouts += 1;
+    }
+
+    const policy = resolveFailPolicy(options);
+    if (policy === "closed") {
+      telemetry.failClosedRejections += 1;
+      const now = Date.now();
+      return {
+        allowed: false,
+        limit: options.limit,
+        remaining: 0,
+        resetAt: now + options.windowMs,
+        retryAfterSeconds: Math.max(1, Math.ceil(options.windowMs / 1000)),
+      };
+    }
+
+    telemetry.failOpenFallbacks += 1;
+    return getSyncRateLimitStore().consumeSync(key, options.limit, options.windowMs);
+  }
 }
 
 /**

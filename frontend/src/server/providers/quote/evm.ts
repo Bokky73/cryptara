@@ -51,6 +51,12 @@ const cacheStore = new Map<string, { pairs: DexScreenerPair[]; expiresAt: number
 const inFlight = new Map<string, Promise<DexScreenerPair[]>>();
 const MAX_CACHE = 100;
 const CACHE_TTL_MS = 15_000;
+const UPSTREAM_FETCH_TIMEOUT_MS = 10_000;
+
+export function clearEvmQuoteCache(): void {
+  cacheStore.clear();
+  inFlight.clear();
+}
 
 function cacheGet(key: string): DexScreenerPair[] | undefined {
   const entry = cacheStore.get(key);
@@ -68,6 +74,41 @@ function cacheSet(key: string, pairs: DexScreenerPair[]) {
   cacheStore.set(key, { pairs, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
+function createAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error("The operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+/**
+ * Attaches an individual caller's AbortSignal to a shared promise without
+ * cancelling the underlying upstream fetch for other coalesced callers.
+ */
+function withCallerAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 // ─── DexScreener API ─────────────────────────────────────────────────
 
 const DEXSCREENER_BASE = "https://api.dexscreener.com";
@@ -81,47 +122,184 @@ function retryAfterMs(response: Response) {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
 }
 
-async function fetchTokenPairs(chain: string, tokenAddress: string, signal?: AbortSignal): Promise<DexScreenerPair[]> {
+async function fetchDexScreenerEndpoint(url: string, upstreamSignal: AbortSignal): Promise<DexScreenerPair[] | null> {
+  const response = await fetch(url, {
+    signal: upstreamSignal,
+    headers: { Accept: "application/json" },
+  });
+
+  if (!response.ok) {
+    if (response.status === 404) return null;
+    throw new ProviderRequestError(
+      `DexScreener returned HTTP ${response.status}.`,
+      response.status === 429 ? "rate_limited" : "provider_error",
+      { retryable: response.status === 429 || response.status >= 500, status: response.status, retryAfterMs: retryAfterMs(response) },
+    );
+  }
+
+  const data = (await response.json()) as DexScreenerPair[] | { pairs?: DexScreenerPair[] | null };
+  if (!Array.isArray(data) && !Array.isArray(data?.pairs) && data?.pairs !== null) {
+    throw new ProviderRequestError("DexScreener returned malformed pair data.", "malformed_response", { retryable: true });
+  }
+  return Array.isArray(data) ? data : (data?.pairs ?? []);
+}
+
+export async function fetchTokenPairs(chain: string, tokenAddress: string, signal?: AbortSignal): Promise<DexScreenerPair[]> {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+
   const cacheKey = `${chain}:${tokenAddress}`.toLowerCase();
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const existing = inFlight.get(cacheKey);
-  if (existing) return existing;
+  let promise = inFlight.get(cacheKey);
+  if (!promise) {
+    const encodedChain = encodeURIComponent(chain);
+    const encodedToken = encodeURIComponent(tokenAddress);
+    promise = (async () => {
+      try {
+        const upstreamSignal = AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS);
+        const v1Url = `${DEXSCREENER_BASE}/tokens/v1/${encodedChain}/${encodedToken}`;
+        let pairsArray = await fetchDexScreenerEndpoint(v1Url, upstreamSignal);
 
-  const promise = (async () => {
-    try {
-      const url = `${DEXSCREENER_BASE}/tokens/v1/${tokenAddress}`;
-      const response = await fetch(url, {
-        signal,
-        headers: { Accept: "application/json" },
-      });
+        if (!pairsArray || pairsArray.length === 0) {
+          const fallbackUrl = `${DEXSCREENER_BASE}/latest/dex/tokens/${encodedToken}`;
+          pairsArray = await fetchDexScreenerEndpoint(fallbackUrl, upstreamSignal);
+        }
 
-      if (!response.ok) {
-        if (response.status === 404) return [];
-        throw new ProviderRequestError(
-          `DexScreener returned HTTP ${response.status}.`,
-          response.status === 429 ? "rate_limited" : "provider_error",
-          { retryable: response.status === 429 || response.status >= 500, status: response.status, retryAfterMs: retryAfterMs(response) },
-        );
+        const filtered = (pairsArray ?? []).filter((p) => p.chainId === chain.toLowerCase());
+        cacheSet(cacheKey, filtered);
+        return filtered;
+      } finally {
+        inFlight.delete(cacheKey);
       }
+    })();
 
-      const data = (await response.json()) as DexScreenerPair[] | { pairs?: DexScreenerPair[] };
-      if (!Array.isArray(data) && !Array.isArray(data.pairs)) {
-        throw new ProviderRequestError("DexScreener returned malformed pair data.", "malformed_response", { retryable: true });
-      }
-      const pairsArray = Array.isArray(data) ? data : (data as Record<string, unknown>).pairs as DexScreenerPair[] ?? [];
-      const filtered = pairsArray.filter((p) => p.chainId === chain.toLowerCase());
+    inFlight.set(cacheKey, promise);
+  }
 
-      cacheSet(cacheKey, filtered);
-      return filtered;
-    } finally {
-      inFlight.delete(cacheKey);
+  return withCallerAbort(promise, signal);
+}
+
+// ─── Pluggable EVM DEX Aggregator Calldata Adapter ───────────────────
+
+export type EvmDexAggregatorQuote = {
+  provider: "0x" | "odos" | "paraswap" | (string & {});
+  calldata: string;
+  to: string;
+  value: string;
+  allowanceTarget: string;
+  priceImpactBps: number;
+  expectedOutputAmount?: string;
+  minReceiveAmount?: string;
+  gasEstimate?: string;
+};
+
+export interface EvmDexAggregatorAdapter {
+  readonly name: string;
+  fetchSwapCalldata(params: {
+    request: QuoteRequest;
+    chainId: number;
+    signal?: AbortSignal;
+  }): Promise<EvmDexAggregatorQuote | null>;
+}
+
+/**
+ * 0x Swap API v2 (Permit2) calldata adapter.
+ * Activated when `ZEROX_API_KEY` is configured or when explicitly supplied.
+ */
+export class ZeroXAggregatorAdapter implements EvmDexAggregatorAdapter {
+  readonly name = "0x";
+
+  constructor(
+    private readonly apiKey: string = process.env.ZEROX_API_KEY ?? "",
+    private readonly baseUrl: string = "https://api.0x.org",
+  ) {}
+
+  async fetchSwapCalldata(params: {
+    request: QuoteRequest;
+    chainId: number;
+    signal?: AbortSignal;
+  }): Promise<EvmDexAggregatorQuote | null> {
+    if (!this.apiKey) return null;
+
+    const { request, chainId, signal } = params;
+    const sellToken = request.fromAssetMeta?.contractAddress || request.fromAsset;
+    const buyToken = request.toAssetMeta?.contractAddress || request.toAsset;
+
+    const query = new URLSearchParams({
+      chainId: String(chainId),
+      sellToken,
+      buyToken,
+      sellAmount: request.amount,
+      taker: request.walletAddress,
+      slippageBps: String(request.slippageBps),
+    });
+
+    const response = await fetch(`${this.baseUrl}/swap/permit2/quote?${query.toString()}`, {
+      headers: {
+        Accept: "application/json",
+        "0x-api-key": this.apiKey,
+        "0x-version": "v2",
+      },
+      signal: signal ?? AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      if (response.status === 404 || response.status === 400) return null;
+      throw new ProviderRequestError(
+        `0x aggregator returned HTTP ${response.status}.`,
+        response.status === 429 ? "rate_limited" : "provider_error",
+        { retryable: response.status === 429 || response.status >= 500, status: response.status, retryAfterMs: retryAfterMs(response) },
+      );
     }
-  })();
 
-  inFlight.set(cacheKey, promise);
-  return promise;
+    const data = (await response.json()) as {
+      transaction?: { to?: string; data?: string; value?: string; gas?: string };
+      allowanceTarget?: string;
+      buyAmount?: string;
+      minBuyAmount?: string;
+      estimatedPriceImpact?: string;
+    };
+
+    if (!data.transaction?.data || !data.transaction?.to) {
+      return null;
+    }
+
+    const impactPct = data.estimatedPriceImpact ? Number.parseFloat(data.estimatedPriceImpact) : 0;
+    const priceImpactBps = Number.isFinite(impactPct) ? Math.max(0, Math.round(impactPct * 100)) : 0;
+
+    return {
+      provider: "0x",
+      calldata: data.transaction.data,
+      to: data.transaction.to,
+      value: data.transaction.value ?? "0",
+      allowanceTarget: data.allowanceTarget ?? data.transaction.to,
+      priceImpactBps,
+      expectedOutputAmount: data.buyAmount,
+      minReceiveAmount: data.minBuyAmount,
+      gasEstimate: data.transaction.gas,
+    };
+  }
+}
+
+let activeAggregator: EvmDexAggregatorAdapter | null = null;
+
+export function setEvmDexAggregatorAdapter(adapter: EvmDexAggregatorAdapter | null): void {
+  activeAggregator = adapter;
+}
+
+export function getEvmDexAggregatorAdapter(request?: QuoteRequest): EvmDexAggregatorAdapter | null {
+  const override = request?.providerOptions?.aggregatorAdapter as EvmDexAggregatorAdapter | undefined;
+  if (override && typeof override.fetchSwapCalldata === "function") {
+    return override;
+  }
+  if (activeAggregator) return activeAggregator;
+  if (process.env.ZEROX_API_KEY) {
+    return new ZeroXAggregatorAdapter(process.env.ZEROX_API_KEY);
+  }
+  return null;
 }
 
 // ─── Resolve chain ───────────────────────────────────────────────────
@@ -213,27 +391,51 @@ async function runEvmQuoteOperation(request: QuoteRequest, signal?: AbortSignal)
     `${toSymbol}:${bestPair.quoteToken.address}`,
   ];
 
+  let aggregatorQuote: EvmDexAggregatorQuote | null = null;
+  const aggregator = getEvmDexAggregatorAdapter(request);
+  const numericChainId = scanNetwork?.goPlusChainId ? Number(scanNetwork.goPlusChainId) : undefined;
+  if (aggregator && numericChainId && Number.isFinite(numericChainId)) {
+    try {
+      aggregatorQuote = await aggregator.fetchSwapCalldata({
+        request,
+        chainId: numericChainId,
+        signal,
+      });
+    } catch {
+      // Fall back to price-only DexScreener quote if aggregator calldata lookup fails.
+      aggregatorQuote = null;
+    }
+  }
+
   return {
     provider: "dexscreener",
     routeType: "evm_dex",
     route,
     inputAmount: request.amount,
-    expectedOutputAmount: expectedOutput.toFixed(6),
-    minReceiveAmount: minReceive.toFixed(6),
+    expectedOutputAmount: aggregatorQuote?.expectedOutputAmount ?? expectedOutput.toFixed(6),
+    minReceiveAmount: aggregatorQuote?.minReceiveAmount ?? minReceive.toFixed(6),
     estimatedValueUsd: Math.round(estimatedValueUsd * 100) / 100,
-    priceImpactBps,
+    priceImpactBps: aggregatorQuote?.priceImpactBps ?? priceImpactBps,
     slippageBps: request.slippageBps,
     feeEstimate: {
       nativeToken: "ETH",
-      amount: "0",
+      amount: aggregatorQuote?.gasEstimate ?? "0",
       usdValue: 0,
     },
+    ...(aggregatorQuote
+      ? {
+          evmCalldata: aggregatorQuote.calldata,
+          evmTo: aggregatorQuote.to,
+          evmValue: aggregatorQuote.value,
+          evmAllowanceTarget: aggregatorQuote.allowanceTarget,
+        }
+      : {}),
     status: "fresh",
     fetchedAt,
     expiresAt,
     detail: `DexScreener quote via ${bestPair.dexId} on ${dsChainId}: ${fromSymbol} → ${toSymbol} at $${priceUsd.toFixed(6)} (liq: $${liquidityUsd.toLocaleString()}).`,
     providerMeta: {
-      provider: "dexscreener",
+      provider: aggregatorQuote ? `dexscreener+${aggregatorQuote.provider}` : "dexscreener",
       network: dsChainId,
       latencyMs: 0,
       detail: `Pair: ${bestPair.pairAddress} | DEX: ${bestPair.dexId} | Liquidity: $${liquidityUsd.toLocaleString()}`,
