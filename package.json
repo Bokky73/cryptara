@@ -42,7 +42,7 @@
     "provenance:freeze": "node scripts/hash-freeze-build.mjs",
     "provenance:verify:artifacts": "node scripts/verify-artifact-provenance.mjs",
     "retention:purge": "node scripts/retention-purge.mjs",
-    "retention:purge:dry": "DRY_RUN=true node scripts/retention-purge.mjs",
+    "retention:purge:dry": "node scripts/retention-purge.mjs --dry-run",
     "test:erasure-residue": "npm --prefix frontend run test:erasure-residue",
     "test:privacy": "npm --prefix frontend run test:privacy",
     "test:storage": "npm --prefix frontend run test:storage",
