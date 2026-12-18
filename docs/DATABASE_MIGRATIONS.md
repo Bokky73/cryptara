@@ -141,6 +141,11 @@ After a successful rollback:
 
 ---
 
+> **Faulty migration in production?** Follow
+> [runbooks/database-pitr-and-rollback-drill.md](runbooks/database-pitr-and-rollback-drill.md):
+> it covers when to roll back versus restore, point-in-time recovery, and the
+> quarterly rollback drill.
+
 ## Checking schema drift
 
 `scripts/schema-drift-check.mjs` compares the live database structure against `frontend/src/server/storage/schema.sql` and reports columns, tables, or indexes present in one but not the other.
