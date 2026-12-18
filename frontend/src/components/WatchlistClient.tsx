@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { CheckSquare, Square, RotateCw, Trash2, Download, Layers, TrendingUp, TrendingDown, Minus, AlertTriangle } from "lucide-react";
+import { CheckSquare, Square, RotateCw, Trash2, Download, Layers, TrendingUp, TrendingDown, Minus, AlertTriangle, GitCompare } from "lucide-react";
 import {
   apiRequest,
   listWatchlist,
@@ -12,6 +12,22 @@ import {
   type WatchlistScanRun,
 } from "@/lib/apiClient";
 import { ApiErrorNotice } from "@/components/ApiErrorNotice";
+import { TokenComparisonDrawer, type ComparisonToken } from "@/components/TokenComparisonDrawer";
+
+const MAX_COMPARE_TOKENS = 4;
+
+function toComparisonToken(entry: WatchlistEntry): ComparisonToken {
+  return {
+    id: entry.id,
+    symbol: entry.symbol || entry.tokenName || entry.contractAddress?.slice(0, 8) || "Asset",
+    chain: entry.chain,
+    address: entry.contractAddress || entry.assetKey || entry.identityKey,
+    compositeScore: entry.latestScore,
+    agentScores: entry.latestAgentScores,
+    liquidityDepth: entry.latestLiquidityDepth,
+    riskDrivers: entry.latestRiskDrivers,
+  };
+}
 
 export { WatchlistExportButton } from "@/components/watchlist/WatchlistExportButton";
 export { WatchlistImportForm } from "@/components/watchlist/WatchlistImportWizard";
@@ -317,6 +333,30 @@ export function WatchlistManager({
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const [currentItems, setCurrentItems] = useState(items);
   const [readError, setReadError] = useState<ApiClientError | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareNotice, setCompareNotice] = useState<string | null>(null);
+
+  const toggleCompare = (id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) {
+        setCompareNotice(null);
+        return prev.filter((item) => item !== id);
+      }
+      if (prev.length >= MAX_COMPARE_TOKENS) {
+        setCompareNotice(`You can compare up to ${MAX_COMPARE_TOKENS} tokens at a time.`);
+        return prev;
+      }
+      setCompareNotice(null);
+      return [...prev, id];
+    });
+  };
+
+  const comparisonTokens = compareIds
+    .map((id) => currentItems.find((item) => item.entry.id === id))
+    .filter((item): item is WatchlistRowItem => Boolean(item))
+    .map((item) => toComparisonToken(item.entry));
+=======
 
   /** Re-read the watchlist through the shared typed contract after a mutation. */
   async function refreshEntries() {
@@ -617,6 +657,17 @@ export function WatchlistManager({
 
                 {/* Single item actions (stop propagation) */}
                 <div className="mt-3 flex items-center gap-2 border-t border-white/5 pt-2" onClick={(e) => e.stopPropagation()}>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-white/70">
+                    <input
+                      type="checkbox"
+                      aria-label={`Compare ${entry.symbol || entry.tokenName || entry.contractAddress || "asset"}`}
+                      checked={compareIds.includes(entry.id)}
+                      disabled={!compareIds.includes(entry.id) && compareIds.length >= MAX_COMPARE_TOKENS}
+                      onChange={() => toggleCompare(entry.id)}
+                      className="h-3.5 w-3.5 accent-[#d9a441]"
+                    />
+                    Compare
+                  </label>
                   <WatchlistRescanButton entryId={entry.id} wallet={wallet} />
                   <WatchlistRemoveButton entryId={entry.id} wallet={wallet} />
                 </div>
@@ -624,6 +675,46 @@ export function WatchlistManager({
             );
           })}
         </div>
+      )}
+
+      {/* Compare action bar */}
+      {compareIds.length > 0 && (
+        <aside
+          role="region"
+          aria-label="Token comparison"
+          className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-[#d9a441]/40 bg-black/90 px-6 py-2 shadow-2xl backdrop-blur-md"
+        >
+          <span className="text-xs font-semibold text-[#f2c86d]">
+            {compareIds.length} selected for comparison
+          </span>
+          <button
+            type="button"
+            disabled={compareIds.length < 2}
+            onClick={() => setCompareOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#d9a441]/20 px-3 py-1 text-xs font-medium text-[#f2c86d] hover:bg-[#d9a441]/30 disabled:opacity-50"
+          >
+            <GitCompare className="h-3 w-3" />
+            Compare selected ({compareIds.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCompareIds([]);
+              setCompareNotice(null);
+            }}
+            className="text-xs text-white/50 hover:text-white"
+          >
+            Clear
+          </button>
+          {compareNotice && <span className="text-xs text-amber-300">{compareNotice}</span>}
+        </aside>
+      )}
+
+      {compareOpen && (
+        <TokenComparisonDrawer
+          tokens={comparisonTokens}
+          onClose={() => setCompareOpen(false)}
+        />
       )}
 
       {/* Sticky Bulk Action Bar */}
