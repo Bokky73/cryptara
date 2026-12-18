@@ -65,6 +65,11 @@ export const rateLimitProfiles = {
   alertRead: { namespace: "alert:read", limit: 80, windowMs: 60_000 },
   alertRuleWrite: { namespace: "alert:write", limit: 30, windowMs: 60_000 },
   alertAcknowledge: { namespace: "alert:ack", limit: 30, windowMs: 60_000 },
+  readPublic: { namespace: "read:public", limit: 120, windowMs: 60_000 },
+  readAuthenticated: { namespace: "read:auth", limit: 80, windowMs: 60_000 },
+  exportHeavy: { namespace: "export:heavy", limit: 10, windowMs: 60_000 },
+  writeSensitive: { namespace: "write:sensitive", limit: 20, windowMs: 60_000 },
+  healthcheck: { namespace: "healthcheck", limit: 300, windowMs: 60_000 },
 } satisfies Record<string, RateLimitOptions>;
 
 type Bucket = { count: number; resetAt: number };

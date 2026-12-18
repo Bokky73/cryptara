@@ -3,10 +3,13 @@ import { z } from "zod";
 import { normalizeStellarNetworkId } from "@/lib/stellar/config";
 import { isStellarAccountAddress } from "@/lib/chainIdentity";
 import { getRiskPublicationPreview } from "@/server/stellar/riskPreview";
-import { checkRateLimit } from "@/server/security/rateLimit";
+import { withApiHandler } from "@/server/api/withApiHandler";
+import { jsonError } from "@/server/api/errors";
+import { routeGuard } from "@/server/security/authz";
+import { resolveWalletSessionAsync } from "@/server/security/walletSession";
 
 const bodySchema = z.object({
-  network: z.string(),
+  network: z.string().min(1).max(64),
   publisher: z.string().refine(isStellarAccountAddress, "Expected Stellar G-address"),
   assetKey: z.string().min(1).max(180),
   assetLabel: z.string().min(1).max(180),
@@ -17,32 +20,36 @@ const bodySchema = z.object({
   report: z.unknown(),
 });
 
-export async function POST(request: Request) {
-  const limited = checkRateLimit(request, { namespace: "stellar:registry:preview", limit: 15, windowMs: 60_000 });
-  if (limited) return limited;
+export const POST = withApiHandler(
+  {
+    schema: bodySchema,
+    rateLimit: { namespace: "stellar:registry:preview", limit: 15, windowMs: 60_000 },
+    auth: routeGuard({ requireWalletSession: true }),
+    span: "stellar.registry.preview",
+  },
+  async ({ request, body }) => {
+    const session = await resolveWalletSessionAsync(request, { suppliedWallet: body.publisher });
+    if (session.response) return session.response;
 
-  const parsed = bodySchema.safeParse(await request.json().catch(() => ({})));
-  if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
-  }
+    const network = normalizeStellarNetworkId(body.network);
+    if (!network) {
+      return jsonError({ code: "validation_error", message: "Unsupported Stellar network", status: 400 });
+    }
 
-  const network = normalizeStellarNetworkId(parsed.data.network);
-  if (!network) {
-    return NextResponse.json({ error: "Unsupported Stellar network" }, { status: 400 });
-  }
+    try {
+      const preview = await getRiskPublicationPreview(network, {
+        ...body,
+        report: body.report ?? {},
+        updatedAt: body.updatedAt ?? Math.floor(Date.now() / 1000),
+      });
 
-  try {
-    const preview = await getRiskPublicationPreview(network, {
-      ...parsed.data,
-      report: parsed.data.report ?? {},
-      updatedAt: parsed.data.updatedAt ?? Math.floor(Date.now() / 1000),
-    });
-
-    return NextResponse.json({ ok: true, ...preview });
-  } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Could not preview registry transaction" },
-      { status: 502 },
-    );
-  }
-}
+      return NextResponse.json({ ok: true, ...preview });
+    } catch (error) {
+      return jsonError({
+        code: "simulation_failure",
+        message: error instanceof Error ? error.message : "Could not preview registry transaction",
+        status: 502,
+      });
+    }
+  },
+);

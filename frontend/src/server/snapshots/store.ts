@@ -48,7 +48,7 @@ function boundedTtl(value?: number): number {
 
 export async function createRiskSnapshot(
   source: TokenScanResult,
-  options: { ttlSeconds?: number; productVersion?: string; now?: number } = {},
+  options: { ttlSeconds?: number; productVersion?: string; now?: number; ownerWallet?: string } = {},
   adapter?: IStorageAdapter,
 ) {
   const now = options.now ?? Date.now();
@@ -66,6 +66,7 @@ export async function createRiskSnapshot(
     canonicalHash: hashRiskSnapshot(document),
     identityKey: canonicalAssetIdentity(document.asset),
     revocationTokenHash: hashRevocationToken(revocationToken),
+    ...(options.ownerWallet ? { ownerWallet: options.ownerWallet } : {}),
     createdAt,
     expiresAt,
   };
@@ -117,10 +118,18 @@ export async function revokeRiskSnapshot(
   id: string,
   token: string,
   adapter?: IStorageAdapter,
-): Promise<{ ok: true; revokedAt: string } | { ok: false; code: "not_found" | "invalid_token"; detail: string }> {
+  options?: { callerWallet?: string },
+): Promise<{ ok: true; revokedAt: string } | { ok: false; code: "not_found" | "invalid_token" | "forbidden"; detail: string }> {
   const storage = adapter ?? await getSnapshotStorageAdapter();
   const record = await storage.getRiskSnapshot(id);
   if (!record) return { ok: false, code: "not_found", detail: "Risk snapshot was not found." };
+  if (
+    options?.callerWallet &&
+    record.ownerWallet &&
+    record.ownerWallet.toLowerCase() !== options.callerWallet.trim().toLowerCase()
+  ) {
+    return { ok: false, code: "forbidden", detail: "Snapshot does not belong to the active wallet session." };
+  }
   if (!verifyRevocationToken(record, token)) {
     return { ok: false, code: "invalid_token", detail: "Revocation credentials are invalid." };
   }
