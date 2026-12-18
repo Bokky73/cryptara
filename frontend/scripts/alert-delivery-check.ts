@@ -25,8 +25,7 @@ import {
 } from "../src/server/observability/alertDeliveries";
 import {
   HttpTransportError,
-  resetAlertDeliveryTransport,
-  setAlertDeliveryTransport,
+  withTransportOverride,
   type AlertHttpTransport,
   type HttpRequest,
   type HttpResponse,
@@ -36,6 +35,7 @@ import {
   verifyEmailWebhookSignature,
 } from "../src/server/observability/delivery/email";
 import { buildSanitizedAlertPayload, sanitizeDeliveryErrorDetail } from "../src/server/observability/alertSanitize";
+import { resetChannelCircuits } from "../src/server/observability/delivery/circuitBreaker";
 import { fanOutDeliveries } from "../src/server/observability/alertEngine";
 import { evaluateUrlSafety } from "../src/server/security/urlSafety";
 import type { Alert, AlertDelivery } from "../src/server/types";
@@ -117,8 +117,10 @@ function jsonResponse(status: number, body: unknown): HttpResponse {
   };
 }
 
+let currentScriptedTransport: AlertHttpTransport | undefined;
+
 function installScriptedTransport(handler: AlertHttpTransport): void {
-  setAlertDeliveryTransport(handler);
+  currentScriptedTransport = handler;
 }
 
 function withEnv(vars: Record<string, string | undefined>, run: () => Promise<void>): Promise<void> {
@@ -129,13 +131,23 @@ function withEnv(vars: Record<string, string | undefined>, run: () => Promise<vo
     else process.env[key] = value;
   }
 
-  return run().finally(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    resetAlertDeliveryTransport();
-  });
+  return withTransportOverride(
+    async (request) => {
+      if (!currentScriptedTransport) {
+        throw new Error("No scripted transport installed in alert-delivery-check.");
+      }
+      return currentScriptedTransport(request);
+    },
+    () =>
+      run().finally(() => {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        currentScriptedTransport = undefined;
+        resetChannelCircuits();
+      }),
+  );
 }
 
 async function testEmailHmacAndSuccess() {

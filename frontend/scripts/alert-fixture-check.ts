@@ -41,8 +41,7 @@ import {
 import { buildSanitizedAlertPayload, shortWalletHint } from "../src/server/observability/alertSanitize";
 import { deliverAlertToChannel } from "../src/server/observability/alertDeliveries";
 import {
-  resetAlertDeliveryTransport,
-  setAlertDeliveryTransport,
+  withTransportOverride,
 } from "../src/server/observability/delivery/http";
 import { ensureDefaultRulesForWallet, ingestAgentRunAlerts } from "../src/server/observability/alertIngestion";
 import { extractObservationsForRun } from "../src/server/observability/observations";
@@ -300,34 +299,37 @@ async function runDeliveryFailureFixture() {
   process.env.ALERT_DISCORD_WEBHOOK_URL = "https://hooks.example.test/discord";
   process.env.ALERT_FORCE_FAIL_CHANNELS = "email,telegram";
   process.env.ALERT_DELIVERY_BACKOFF_MS = "0";
-  setAlertDeliveryTransport(async () => ({
-    status: 200,
-    headers: { "content-type": "application/json" },
-    bodyText: JSON.stringify({ id: "discord_fixture_msg" }),
-  }));
-
   try {
-    const rule = await makeRule({ cooldownMinutes: 0, id: `rule_force_fail_${Math.random().toString(36).slice(2, 8)}` });
-    const observation = await makeObservation({ value: 92 });
-    const triggered = await evaluateAndPersistObservation(observation, rule);
+    await withTransportOverride(
+      async () => ({
+        status: 200,
+        headers: { "content-type": "application/json" },
+        bodyText: JSON.stringify({ id: "discord_fixture_msg" }),
+      }),
+      async () => {
+        const rule = await makeRule({ cooldownMinutes: 0, id: `rule_force_fail_${Math.random().toString(36).slice(2, 8)}` });
+        const observation = await makeObservation({ value: 92 });
+        const triggered = await evaluateAndPersistObservation(observation, rule);
 
-    assert(triggered.outcome === "triggered", "Force-fail fixture must trigger.");
-    if (triggered.outcome !== "triggered") return;
+        assert(triggered.outcome === "triggered", "Force-fail fixture must trigger.");
+        if (triggered.outcome !== "triggered") return;
 
-    const deliveries = await listAlertDeliveries(triggered.alert.id);
-    const inApp = deliveries.find((delivery) => delivery.channel === "in_app");
-    const email = deliveries.find((delivery) => delivery.channel === "email");
-    const telegram = deliveries.find((delivery) => delivery.channel === "telegram");
-    const discord = deliveries.find((delivery) => delivery.channel === "discord");
+        const deliveries = await listAlertDeliveries(triggered.alert.id);
+        const inApp = deliveries.find((delivery) => delivery.channel === "in_app");
+        const email = deliveries.find((delivery) => delivery.channel === "email");
+        const telegram = deliveries.find((delivery) => delivery.channel === "telegram");
+        const discord = deliveries.find((delivery) => delivery.channel === "discord");
 
-    assert(inApp?.status === "delivered", "in_app must still be delivered even when ALERT_FORCE_FAIL_CHANNELS excludes it.");
-    assert(email?.status === "failed", "email must be flagged failed via ALERT_FORCE_FAIL_CHANNELS override.");
-    assert(email?.errorDetail?.includes("ALERT_FORCE_FAIL_CHANNELS"), "failed delivery must surface override detail.");
-    assert(telegram?.status === "failed", "telegram must be flagged failed via ALERT_FORCE_FAIL_CHANNELS override.");
-    assert(discord?.status === "delivered", "discord must remain delivered (override does not include it).");
+        assert(inApp?.status === "delivered", "in_app must still be delivered even when ALERT_FORCE_FAIL_CHANNELS excludes it.");
+        assert(email?.status === "failed", "email must be flagged failed via ALERT_FORCE_FAIL_CHANNELS override.");
+        assert(email?.errorDetail?.includes("ALERT_FORCE_FAIL_CHANNELS"), "failed delivery must surface override detail.");
+        assert(telegram?.status === "failed", "telegram must be flagged failed via ALERT_FORCE_FAIL_CHANNELS override.");
+        assert(discord?.status === "delivered", "discord must remain delivered (override does not include it).");
 
-    // Direct adapter call outside of the alert should also respect the override.
-    assert((await deliverAlertToChannel("email", {} as Parameters<typeof deliverAlertToChannel>[1], { walletAddress: WALLET_A, triggerType: "critical_risk", severity: "high" })).status === "failed", "deliverAlertToChannel must honor ALERT_FORCE_FAIL_CHANNELS directly.");
+        // Direct adapter call outside of the alert should also respect the override.
+        assert((await deliverAlertToChannel("email", {} as Parameters<typeof deliverAlertToChannel>[1], { walletAddress: WALLET_A, triggerType: "critical_risk", severity: "high" })).status === "failed", "deliverAlertToChannel must honor ALERT_FORCE_FAIL_CHANNELS directly.");
+      },
+    );
   } finally {
     if (previousTierEmail === undefined) delete process.env.ALERT_EMAIL_WEBHOOK_URL;
     else process.env.ALERT_EMAIL_WEBHOOK_URL = previousTierEmail;
@@ -336,7 +338,6 @@ async function runDeliveryFailureFixture() {
     delete process.env.ALERT_EMAIL_WEBHOOK_SECRET;
     delete process.env.ALERT_FORCE_FAIL_CHANNELS;
     delete process.env.ALERT_DELIVERY_BACKOFF_MS;
-    resetAlertDeliveryTransport();
   }
 }
 

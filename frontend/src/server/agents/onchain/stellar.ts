@@ -1,4 +1,4 @@
-import { Contract, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Asset, Contract, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { AgentFinding, AgentResult, AgentSource } from "@/server/types";
 import { buildAgentResult, weightedScore } from "@/server/agents/shared";
 import { fetchSep1Metadata, parseStellarAssetInput, type StellarAssetIdentity } from "@/server/stellar/assetIdentity";
@@ -12,6 +12,37 @@ export type StellarOnchainAgentInput = {
   assetKey?: string;
   assetType?: "native" | "classic" | "contract" | "issuer_account" | "deterministic_sac" | "sep41_token" | "unsupported_contract";
   homeDomain?: string;
+};
+
+export type SdexOrderbookLevel = {
+  price: string;
+  amount: string;
+};
+
+export type SdexOrderbookSnapshot = {
+  counterAsset: "USDC" | "XLM";
+  bids: SdexOrderbookLevel[];
+  asks: SdexOrderbookLevel[];
+};
+
+export type SdexOrderbookMetrics = {
+  counterAsset: "USDC" | "XLM";
+  bestBid: number;
+  bestAsk: number;
+  midPrice: number;
+  spreadPct: number | null;
+  bidDepth2PctUsd: number;
+  askDepth2PctUsd: number;
+  totalDepth2PctUsd: number;
+  thinLiquidity: boolean;
+};
+
+export type SacAdminState = {
+  adminAddress?: string | null;
+  assetCode?: string;
+  assetIssuer?: string;
+  clawbackEnabled?: boolean;
+  revocable?: boolean;
 };
 
 export type StellarOnchainProviders = {
@@ -36,7 +67,14 @@ export type StellarOnchainProviders = {
     lastModifiedLedgerSeq?: number;
     liveUntilLedgerSeq?: number;
     latestLedger?: number;
+    adminAddress?: string | null;
   } | null>;
+  fetchSacAdmin?: (contractId: string, chain: string) => Promise<SacAdminState | null>;
+  fetchOrderbook?: (
+    chain: string,
+    selling: { code: string; issuer: string },
+    counter: "USDC" | "XLM",
+  ) => Promise<SdexOrderbookSnapshot | null>;
   fetchClassicAssetRecord?: (chain: string, code: string, issuer: string) => Promise<StellarAssetRecord | null>;
   fetchIssuerAccount?: (chain: string, issuer: string) => Promise<{
     id?: string;
@@ -127,6 +165,126 @@ async function getContractState(contractId: string, chain: string) {
   };
 }
 
+const PUBNET_USDC_ISSUER = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
+const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+const DEFAULT_XLM_USD_PRICE = 0.1;
+
+function resolveCounterAsset(chain: string, counter: "USDC" | "XLM"): Asset {
+  if (counter === "XLM") return Asset.native();
+  const issuer = chain.includes("testnet") ? TESTNET_USDC_ISSUER : PUBNET_USDC_ISSUER;
+  return new Asset("USDC", issuer);
+}
+
+export function computeSdexOrderbookMetrics(
+  snapshot: SdexOrderbookSnapshot,
+  counterUsdPrice = snapshot.counterAsset === "USDC" ? 1 : DEFAULT_XLM_USD_PRICE,
+): SdexOrderbookMetrics {
+  const bids = snapshot.bids
+    .map((b) => ({ price: Number(b.price), amount: Number(b.amount) }))
+    .filter((b) => Number.isFinite(b.price) && b.price > 0 && Number.isFinite(b.amount) && b.amount > 0)
+    .sort((a, b) => b.price - a.price);
+  const asks = snapshot.asks
+    .map((a) => ({ price: Number(a.price), amount: Number(a.amount) }))
+    .filter((a) => Number.isFinite(a.price) && a.price > 0 && Number.isFinite(a.amount) && a.amount > 0)
+    .sort((a, b) => a.price - b.price);
+
+  const bestBid = bids[0]?.price ?? 0;
+  const bestAsk = asks[0]?.price ?? 0;
+  const midPrice = bestBid > 0 && bestAsk > 0 ? (bestBid + bestAsk) / 2 : 0;
+  const spreadPct =
+    midPrice > 0 && bestAsk >= bestBid
+      ? Number((((bestAsk - bestBid) / midPrice) * 100).toFixed(4))
+      : null;
+
+  const bidFloor = bestBid > 0 ? bestBid * 0.98 : 0;
+  const askCeiling = bestAsk > 0 ? bestAsk * 1.02 : 0;
+
+  // Horizon orderbook bids report `amount` in counter asset units; asks report `amount` in base asset units.
+  // Normalize both sides to USD equivalent using price * amount * counterUsdPrice when needed.
+  const bidDepth2PctUsd = bids
+    .filter((b) => b.price >= bidFloor)
+    .reduce((sum, b) => sum + b.amount * counterUsdPrice, 0);
+  const askDepth2PctUsd = asks
+    .filter((a) => a.price <= askCeiling)
+    .reduce((sum, a) => sum + a.amount * a.price * counterUsdPrice, 0);
+
+  const totalDepth2PctUsd = Number((bidDepth2PctUsd + askDepth2PctUsd).toFixed(2));
+  const thinLiquidity =
+    totalDepth2PctUsd < 10_000 ||
+    spreadPct === null ||
+    spreadPct > 5;
+
+  return {
+    counterAsset: snapshot.counterAsset,
+    bestBid,
+    bestAsk,
+    midPrice,
+    spreadPct,
+    bidDepth2PctUsd: Number(bidDepth2PctUsd.toFixed(2)),
+    askDepth2PctUsd: Number(askDepth2PctUsd.toFixed(2)),
+    totalDepth2PctUsd,
+    thinLiquidity,
+  };
+}
+
+async function getSdexOrderbook(
+  chain: string,
+  selling: { code: string; issuer: string },
+  counter: "USDC" | "XLM",
+): Promise<SdexOrderbookSnapshot | null> {
+  if (!StrKey.isValidEd25519PublicKey(selling.issuer)) return null;
+  const { server } = createStellarDataServer(chain);
+  const baseAsset = new Asset(selling.code, selling.issuer);
+  const counterAsset = resolveCounterAsset(chain, counter);
+  if (baseAsset.equals(counterAsset)) return null;
+
+  const book = await server.orderbook(baseAsset, counterAsset).limit(20).call();
+  return {
+    counterAsset: counter,
+    bids: (book.bids ?? []).map((b) => ({ price: b.price, amount: b.amount })),
+    asks: (book.asks ?? []).map((a) => ({ price: a.price, amount: a.amount })),
+  };
+}
+
+async function getSacAdmin(contractId: string, chain: string): Promise<SacAdminState | null> {
+  if (!StrKey.isValidContract(contractId)) return null;
+  const { server } = createStellarRpcServer(chain);
+  const footprint = new Contract(contractId).getFootprint();
+  const response = await server.getLedgerEntries(footprint);
+  const entry = response.entries[0];
+  if (!entry || entry.val.switch() !== xdr.LedgerEntryType.contractData()) return null;
+
+  const instance = entry.val.contractData().val().instance();
+  if (instance.executable().switch() !== xdr.ContractExecutableType.contractExecutableStellarAsset()) {
+    return null;
+  }
+
+  let adminAddress: string | null = null;
+  let assetCode: string | undefined;
+  let assetIssuer: string | undefined;
+
+  for (const item of instance.storage() ?? []) {
+    try {
+      const key = scValToNative(item.key());
+      const keyStr = Array.isArray(key) ? String(key[0]) : String(key);
+      if (keyStr === "Admin") {
+        const val = scValToNative(item.val());
+        if (typeof val === "string") adminAddress = val;
+      } else if (keyStr === "AssetInfo") {
+        const val = scValToNative(item.val()) as Record<string, unknown> | null;
+        if (val && typeof val === "object") {
+          if (typeof val.code === "string") assetCode = val.code;
+          if (typeof val.issuer === "string") assetIssuer = val.issuer;
+        }
+      }
+    } catch {
+      // Ignore unreadable storage entries
+    }
+  }
+
+  return { adminAddress, assetCode, assetIssuer };
+}
+
 async function getClassicAssetRecord(identity: StellarAssetIdentity, chain: string) {
   if (identity.type !== "classic") return null;
 
@@ -163,12 +321,26 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
   }
 
   const startedAt = performance.now();
-  const [healthResult, contractResult, assetResult, issuerResult] = await Promise.allSettled([
+  const classicSelling =
+    identity.type === "classic"
+      ? { code: identity.symbol, issuer: identity.issuer }
+      : input.symbol && input.issuer && StrKey.isValidEd25519PublicKey(input.issuer)
+        ? { code: input.symbol, issuer: input.issuer }
+        : null;
+
+  const [healthResult, contractResult, sacAdminResult, assetResult, issuerResult, usdcBookResult, xlmBookResult] = await Promise.allSettled([
     providers?.fetchRpcHealth ? providers.fetchRpcHealth() : getStellarRpcHealth(input.chain),
     "contractId" in identity
       ? providers?.fetchContractState
         ? providers.fetchContractState(identity.contractId, input.chain)
         : getContractState(identity.contractId, input.chain)
+      : Promise.resolve(null),
+    "contractId" in identity
+      ? providers?.fetchSacAdmin
+        ? providers.fetchSacAdmin(identity.contractId, input.chain)
+        : providers
+          ? Promise.resolve(null)
+          : getSacAdmin(identity.contractId, input.chain)
       : Promise.resolve(null),
     providers?.fetchClassicAssetRecord && identity.type === "classic"
       ? providers.fetchClassicAssetRecord(input.chain, identity.symbol, identity.issuer)
@@ -176,12 +348,35 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
     providers?.fetchIssuerAccount && (identity.type === "classic" || identity.type === "issuer_account")
       ? providers.fetchIssuerAccount(input.chain, identity.issuer)
       : getIssuerAccount(identity, input.chain),
+    classicSelling
+      ? providers?.fetchOrderbook
+        ? providers.fetchOrderbook(input.chain, classicSelling, "USDC")
+        : providers
+          ? Promise.resolve(null)
+          : getSdexOrderbook(input.chain, classicSelling, "USDC")
+      : Promise.resolve(null),
+    classicSelling
+      ? providers?.fetchOrderbook
+        ? providers.fetchOrderbook(input.chain, classicSelling, "XLM")
+        : providers
+          ? Promise.resolve(null)
+          : getSdexOrderbook(input.chain, classicSelling, "XLM")
+      : Promise.resolve(null),
   ]);
   const checkedAt = new Date().toISOString();
   const health = healthResult.status === "fulfilled" ? healthResult.value : null;
   const contractState = contractResult.status === "fulfilled" ? contractResult.value : null;
+  const sacAdmin = sacAdminResult.status === "fulfilled" ? sacAdminResult.value : null;
   const assetRecord = assetResult.status === "fulfilled" ? assetResult.value : null;
   const issuerAccount = issuerResult.status === "fulfilled" ? issuerResult.value : null;
+  const usdcBook = usdcBookResult.status === "fulfilled" ? usdcBookResult.value : null;
+  const xlmBook = xlmBookResult.status === "fulfilled" ? xlmBookResult.value : null;
+  const orderbookMetrics = [usdcBook, xlmBook]
+    .filter((book): book is SdexOrderbookSnapshot => Boolean(book))
+    .map((book) => computeSdexOrderbookMetrics(book));
+  const bestOrderbook = orderbookMetrics.length > 0
+    ? [...orderbookMetrics].sort((a, b) => b.totalDepth2PctUsd - a.totalDepth2PctUsd)[0]
+    : null;
   const homeDomain = input.homeDomain ?? assetRecord?.home_domain ?? issuerAccount?.home_domain;
 
   const sep1Result = homeDomain
@@ -195,10 +390,11 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
   const issuerFlags = assetRecord?.flags ?? issuerAccount?.flags;
   const native = identity.type === "native";
   const sacBacked = contractState?.type === "stellar_asset_contract";
+  const sacAdminAddress = sacAdmin?.adminAddress ?? contractState?.adminAddress ?? null;
   const issuerExists = native || issuerAccount !== null || sacBacked;
   const authRequired = issuerFlags?.auth_required === true;
-  const authRevocable = issuerFlags?.auth_revocable === true;
-  const authClawback = issuerFlags?.auth_clawback_enabled === true;
+  const authRevocable = (issuerFlags?.auth_revocable ?? sacAdmin?.revocable) === true;
+  const authClawback = (issuerFlags?.auth_clawback_enabled ?? sacAdmin?.clawbackEnabled) === true;
   const authImmutable = issuerFlags?.auth_immutable === true;
   const liquidityPools = assetRecord?.num_liquidity_pools ?? 0;
   const liquidityAmount = Number(assetRecord?.liquidity_pools_amount ?? 0);
@@ -210,8 +406,10 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
   const identityScore = native || assetRecord || contractState || issuerAccount ? (issuerConflict ? 68 : 8) : 80;
   const issuerControlScore = native
     ? 0
-    : sacBacked && !assetRecord && !issuerAccount
-      ? 8
+    : sacBacked && !assetRecord && !issuerAccount && !authClawback && !authRevocable
+      ? sacAdminAddress
+        ? 25
+        : 8
     : !issuerExists
       ? contractState?.type === "wasm_contract"
         ? 42
@@ -229,7 +427,28 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
                 : authImmutable
                   ? 8
                   : 25;
-  const liquidityScore = native ? 8 : identity.type === "contract" ? 55 : liquidityPools === 0 ? 72 : liquidityAmount <= 0 ? 58 : liquidityPools < 3 ? 42 : 18;
+  const sdexLiquidityScore = bestOrderbook
+    ? bestOrderbook.totalDepth2PctUsd >= 50_000 && (bestOrderbook.spreadPct ?? 99) <= 1
+      ? 12
+      : bestOrderbook.totalDepth2PctUsd >= 10_000 && (bestOrderbook.spreadPct ?? 99) <= 3
+        ? 28
+        : bestOrderbook.totalDepth2PctUsd > 0
+          ? 68
+          : 82
+    : null;
+  const liquidityScore = native
+    ? 8
+    : sdexLiquidityScore !== null
+      ? sdexLiquidityScore
+      : identity.type === "contract"
+        ? 55
+        : liquidityPools === 0
+          ? 72
+          : liquidityAmount <= 0
+            ? 58
+            : liquidityPools < 3
+              ? 42
+              : 18;
   const contractScore = contractState
     ? contractState.type === "stellar_asset_contract"
       ? 8
@@ -328,6 +547,28 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
     },
   ];
 
+  if (bestOrderbook) {
+    findings.push({
+      label: "SDEX orderbook depth",
+      severity: bestOrderbook.thinLiquidity ? "high" : "low",
+      scoreImpact: sdexLiquidityScore ?? liquidityScore,
+      detail: bestOrderbook.thinLiquidity
+        ? `Thin SDEX orderbook against ${bestOrderbook.counterAsset}: 2% depth $${bestOrderbook.totalDepth2PctUsd.toLocaleString("en-US")} USD, spread ${bestOrderbook.spreadPct !== null ? `${bestOrderbook.spreadPct}%` : "unavailable"}.`
+        : `SDEX orderbook against ${bestOrderbook.counterAsset}: 2% depth $${bestOrderbook.totalDepth2PctUsd.toLocaleString("en-US")} USD, spread ${bestOrderbook.spreadPct ?? 0}%.`,
+    });
+  }
+
+  if (sacBacked || sacAdmin) {
+    findings.push({
+      label: "Soroban SAC admin",
+      severity: sacAdminAddress ? (authClawback || authRevocable ? "high" : "medium") : "low",
+      scoreImpact: sacAdminAddress ? (authClawback ? 70 : 30) : 8,
+      detail: sacAdminAddress
+        ? `Soroban SAC admin is set to ${sacAdminAddress}${authClawback ? " (clawback enabled)" : ""}${authRevocable ? " (revocable)" : ""}.`
+        : "No Soroban SAC admin address was reported (immutable).",
+    });
+  }
+
   if (issuerConflict) {
     findings.push({
       label: "SEP-1 Metadata Conflict",
@@ -376,6 +617,17 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
       checkedAt,
       reliability: contractState ? 0.96 : 0.15,
     },
+    ...(bestOrderbook
+      ? [
+          {
+            label: "Horizon SDEX orderbook",
+            status: "connected" as const,
+            detail: `Evaluated ${orderbookMetrics.length} SDEX orderbook(s); deepest 2% liquidity $${bestOrderbook.totalDepth2PctUsd.toLocaleString("en-US")} USD vs ${bestOrderbook.counterAsset}.`,
+            checkedAt,
+            reliability: 0.9,
+          },
+        ]
+      : []),
   ];
 
   if (sep1Result) {
@@ -407,8 +659,19 @@ export async function runStellarOnchainAgent(input: StellarOnchainAgentInput, pr
       chainSupport: { requestedChain: input.chain, chainFamily: "stellar" },
       stellarIdentity: identity,
       issuerControls: { issuerExists, authRequired, authRevocable, authClawback, authImmutable, issuerConflict },
+      sacAuthority: {
+        isSac: sacBacked,
+        adminAddress: sacAdminAddress,
+        clawbackEnabled: authClawback,
+        revocable: authRevocable,
+      },
       holders: { authorizedAccounts, unauthorizedAccounts },
-      liquidity: { poolCount: liquidityPools, poolAmount: liquidityAmount },
+      liquidity: {
+        poolCount: liquidityPools,
+        poolAmount: liquidityAmount,
+        sdexBestOrderbook: bestOrderbook,
+        sdexOrderbooks: orderbookMetrics,
+      },
       contractIdentity: contractState,
       rpcHealth: health,
       sep1Metadata: sep1Result,

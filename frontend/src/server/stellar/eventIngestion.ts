@@ -14,7 +14,7 @@ import {
   type StellarProviderMetadata,
   type StellarRpcDataLayer,
 } from "@/server/stellar/dataLayer";
-import { recordIncident } from "@/server/stellar/incidentTimeline";
+import { recordOperationalAlert } from "@/server/observability/incidentTimeline";
 
 export type StoredCryptaraEvent = {
   id: string;
@@ -730,19 +730,16 @@ export class CryptaraEventIngestor {
     requestId?: string;
   }) {
     const network = this.dataLayer.network.id;
-    await recordIncident({
-      kind: "stellar_ledger_gap",
-      severity: "warning",
-      network,
-      streamId: input.streamId,
-      requestId: input.requestId,
-      message: `Requested start ledger ${input.requestedStartLedger} predates retained RPC history at ${input.oldestLedger}; running state-sync fallback.`,
-      details: {
+    for (const contractId of this.policy.contractIds) {
+      recordOperationalAlert({
+        kind: "stellar_ledger_gap",
+        network,
+        contractId,
         requestedStartLedger: input.requestedStartLedger,
-        oldestLedger: input.oldestLedger,
-        contractIds: [...this.policy.contractIds],
-      },
-    });
+        rpcOldestLedger: input.oldestLedger,
+        detail: `streamId=${input.streamId} running state-sync fallback`,
+      });
+    }
     await this.stateSync(input.oldestLedger);
   }
 

@@ -5,6 +5,7 @@ import {
   sendAlertHttpRequest,
   throwForHttpStatus,
 } from "@/server/observability/delivery/http";
+import { assertSafeOutboundUrl } from "@/server/security/urlSafety";
 
 export type TelegramDeliverySuccess = {
   providerMessageId: string;
@@ -66,7 +67,7 @@ export async function deliverTelegramAlert(
 
   // Token is used only to build the request URL for the injectable transport.
   // Error paths never include the URL, token, or chat id.
-  const url = `https://api.telegram.org/bot${token}/sendMessage`;
+  const url = assertSafeOutboundUrl(`https://api.telegram.org/bot${token}/sendMessage`);
   const body = JSON.stringify({
     chat_id: chatId,
     text: formatTelegramText(payload),

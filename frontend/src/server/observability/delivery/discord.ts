@@ -5,6 +5,7 @@ import {
   sendAlertHttpRequest,
   throwForHttpStatus,
 } from "@/server/observability/delivery/http";
+import { assertSafeOutboundUrl } from "@/server/security/urlSafety";
 
 export type DiscordDeliverySuccess = {
   providerMessageId?: string;
@@ -74,8 +75,10 @@ export async function deliverDiscordAlert(
     };
   }
 
+  const safeWebhookUrl = assertSafeOutboundUrl(webhookUrl);
+
   const response = await sendAlertHttpRequest({
-    url: withWaitQuery(webhookUrl),
+    url: withWaitQuery(safeWebhookUrl),
     method: "POST",
     headers: {
       "content-type": "application/json",

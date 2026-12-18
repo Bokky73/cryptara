@@ -1,4 +1,5 @@
 import { BlockList, isIP } from "node:net";
+import { lookup } from "node:dns/promises";
 
 export type UrlSafetyResult = {
   url: string;
@@ -289,4 +290,53 @@ export function assertSep1FetchAllowed(url: string, contentType?: string, respon
     allowed: safety.safe && isHttps && contentAllowed && sizeAllowed,
     issues,
   };
+}
+
+/**
+ * Validate an outbound alert/webhook URL synchronously.
+ * Requires HTTPS and blocks private IPv4/IPv6 ranges, link-local metadata
+ * endpoints, localhost, credentials in URLs, and punycode hostnames.
+ */
+export function assertSafeOutboundUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Unsafe outbound URL: invalid URL");
+  }
+
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Unsafe outbound URL: protocol ${parsed.protocol} is not allowed (HTTPS required)`);
+  }
+
+  const result = evaluateUrlSafety(url);
+  if (!result.safe) {
+    throw new Error(`Unsafe outbound URL: ${result.issues.join(", ")}`);
+  }
+
+  return result.normalizedUrl ?? parsed.toString();
+}
+
+/**
+ * Validate an outbound URL and resolve DNS to defend against DNS rebinding
+ * onto private, loopback, or link-local addresses at delivery time.
+ */
+export async function assertSafeOutboundUrlAsync(
+  url: string,
+  dnsLookup: (hostname: string) => Promise<Array<{ address: string }>> = (hostname) =>
+    lookup(hostname, { all: true }),
+): Promise<string> {
+  const normalized = assertSafeOutboundUrl(url);
+  const hostname = stripBrackets(new URL(url).hostname);
+  if (isIP(hostname) === 0) {
+    const records = await dnsLookup(hostname);
+    for (const record of records) {
+      if (!isPublicIpAddress(record.address)) {
+        throw new Error(
+          `Unsafe outbound URL: DNS resolved to non-public address (${record.address})`,
+        );
+      }
+    }
+  }
+  return normalized;
 }

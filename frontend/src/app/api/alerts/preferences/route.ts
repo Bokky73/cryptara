@@ -10,9 +10,10 @@ import {
 } from "@/server/security/inputValidation";
 import { getNotificationPreferences, upsertNotificationPreferences } from "@/server/storage";
 import { defaultNotificationPreferences, ALERT_CHANNELS } from "@/server/observability/alerts/preferences/model";
+import { assertSafeOutboundUrl } from "@/server/security/urlSafety";
 import type { NotificationPreferences } from "@/server/types";
 
-const channelNameSchema = z.enum(["in_app", "email", "telegram", "discord"]);
+const channelNameSchema = z.enum(["in_app", "email", "telegram", "discord", "slack", "pagerduty"]);
 const severitySchema = z.enum(["low", "medium", "high", "critical"]);
 const categorySchema = z.enum([
   "critical_risk",
@@ -32,6 +33,7 @@ const channelPrefSchema = z.object({
   enabled: z.boolean().default(true),
   minimumSeverity: severitySchema.default("low"),
   categories: z.record(categorySchema, z.boolean()).optional(),
+  webhookUrl: z.string().min(1).optional(),
 });
 
 const quietHoursSchema = z.object({
@@ -111,6 +113,16 @@ export async function PUT(request: NextRequest) {
   for (const channel of ALERT_CHANNELS) {
     const patch = parsed.data.channels?.[channel];
     if (!patch) continue;
+    if (patch.webhookUrl) {
+      try {
+        assertSafeOutboundUrl(patch.webhookUrl);
+      } catch (error) {
+        return NextResponse.json(
+          { error: error instanceof Error ? error.message : "Unsafe webhook URL" },
+          { status: 400 },
+        );
+      }
+    }
     mergedChannels[channel] = {
       ...mergedChannels[channel],
       ...patch,
