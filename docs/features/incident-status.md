@@ -60,7 +60,7 @@ npx --prefix frontend vitest run tests/features/incident-status
 npm run quality:gate
 ```
 
-CI runs the focused suite in `.github/workflows/feature-incident-status.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 

@@ -114,7 +114,7 @@ npx --prefix frontend playwright test e2e/specs/social-coordination.spec.ts
 npm run quality:gate
 ```
 
-CI runs the focused suite in `.github/workflows/feature-social-coordination.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 

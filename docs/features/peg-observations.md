@@ -100,7 +100,7 @@ npx --prefix frontend playwright test e2e/specs/peg-observations.spec.ts
 npm run quality:gate
 ```
 
-CI runs the focused suite in `.github/workflows/feature-peg-observations.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 

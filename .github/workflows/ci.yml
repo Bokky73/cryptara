@@ -72,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install shellcheck
         run: sudo apt-get install -y shellcheck
@@ -85,6 +85,27 @@ jobs:
 
       - name: Bash syntax check
         run: bash -n scripts/build-evm.sh scripts/build-soroban.sh scripts/deploy-policy-evm.sh scripts/deploy-policy-soroban.sh soroban/scripts/deploy-testnet.sh
+
+  workflow-lint:
+    name: Workflow lint & SHA pin check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enforce 40-char commit SHA pins
+        run: |
+          unpinned=$(grep -rnE '^\s*(-\s*)?uses:\s' .github/workflows | grep -vE 'uses:\s+(\./|docker://)' | grep -vE 'uses:\s+[^@[:space:]]+@[0-9a-f]{40}(\s|$)' || true)
+          if [ -n "$unpinned" ]; then
+            echo "::error::Actions must be pinned to a full commit SHA:"
+            echo "$unpinned"
+            exit 1
+          fi
+
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
 
   evm-contracts:
     name: EVM CryptaraVault
@@ -308,10 +329,10 @@ jobs:
       DATABASE_URL: postgresql://cryptara:cryptara@localhost:5432/cryptara_test
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm

@@ -125,7 +125,7 @@ npx playwright test e2e/specs/run-comparison.spec.ts
 ```
 
 The focused suite runs on every pull request through
-`.github/workflows/feature-run-comparison.yml`. Fixtures are plain
+`.github/workflows/feature-checks.yml`. Fixtures are plain
 `AgentRunRecord` objects and a reader that filters by wallet the way storage
 does; no agent runs, no provider is contacted and no clock is read. No funds,
 keys or paid services are involved.

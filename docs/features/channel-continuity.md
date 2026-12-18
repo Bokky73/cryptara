@@ -72,7 +72,7 @@ npx --prefix frontend vitest run tests/features/channel-continuity
 npx --prefix frontend playwright test e2e/specs/channel-continuity.spec.ts
 ```
 
-CI runs the focused suite in `.github/workflows/feature-channel-continuity.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 

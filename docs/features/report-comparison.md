@@ -99,7 +99,7 @@ Repository gate:
 npm run quality:gate
 ```
 
-CI runs the focused suite in `.github/workflows/feature-report-comparison.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 

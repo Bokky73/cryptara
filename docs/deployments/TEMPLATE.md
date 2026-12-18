@@ -22,6 +22,73 @@ record that points at it.
 | Deployer address (public) | |
 | Deployed at (UTC) | |
 
+## EVM contracts (one row per network)
+
+Sources: `backend/contracts/contracts/`. Record `n/a` for a contract that was not deployed on this network.
+
+| Contract | Address | Deploy tx | Creation bytecode SHA-256 | Explorer verified |
+|---|---|---|---|---|
+| `CryptaraAudit` | | | | yes / no, link |
+| `CryptaraPolicy` / `CryptaraPolicyV2` | | | | yes / no, link |
+| `CryptaraVault` | | | | yes / no, link |
+| `CryptaraTimelock` | | | | yes / no, link |
+
+Network, `chainId` and explorer base URL come from `frontend/src/lib/evm/config.ts`.
+
+## Soroban contracts
+
+Sources: `soroban/contracts/`. Build with `scripts/build-soroban.sh`; hash the optimised `.wasm`.
+
+| Package | Contract id | WASM SHA-256 | Explorer link |
+|---|---|---|---|
+| `cryptara-audit-registry` | | | |
+| `cryptara-governance` | | | |
+| `cryptara-policy` | | | |
+| `cryptara-risk-registry` | | | |
+| `cryptara-vault` | | | |
+
+## Governance and Timelock signers
+
+| Field | Value |
+|---|---|
+| Soroban governance signers (2 to 10, public addresses) | |
+| Signer threshold | |
+| EVM `CryptaraTimelock` admin / proposers / executors | |
+| Timelock delay | |
+| Ownership transferred from deployer | yes / no |
+
+## Machine-readable manifest
+
+Paste or attach the manifest. `scripts/deploy-audit-layer.mjs` writes the audit contract part to `docs/deployments/<chain>-<network>.json`; complete the remaining entries by hand and keep the file free of secrets.
+
+```json
+{
+  "network": "<network>",
+  "deployedAtUtc": "<ISO-8601>",
+  "commit": "<40-char sha>",
+  "evm": {
+    "chainId": 0,
+    "contracts": {
+      "CryptaraAudit": { "address": "0x", "txHash": "0x", "bytecodeSha256": "", "explorerUrl": "" },
+      "CryptaraPolicy": { "address": "0x", "txHash": "0x", "bytecodeSha256": "", "explorerUrl": "" },
+      "CryptaraVault": { "address": "0x", "txHash": "0x", "bytecodeSha256": "", "explorerUrl": "" },
+      "CryptaraTimelock": { "address": "0x", "txHash": "0x", "bytecodeSha256": "", "explorerUrl": "" }
+    }
+  },
+  "soroban": {
+    "network": "testnet | pubnet",
+    "contracts": {
+      "audit-registry": { "id": "C...", "wasmSha256": "", "explorerUrl": "" },
+      "governance": { "id": "C...", "wasmSha256": "", "explorerUrl": "" },
+      "policy": { "id": "C...", "wasmSha256": "", "explorerUrl": "" },
+      "risk-registry": { "id": "C...", "wasmSha256": "", "explorerUrl": "" },
+      "vault": { "id": "C...", "wasmSha256": "", "explorerUrl": "" }
+    }
+  },
+  "governance": { "signers": ["G..."], "threshold": 0, "timelockDelaySeconds": 0 }
+}
+```
+
 ## Source
 
 | Field | Value |
@@ -42,7 +109,7 @@ also require `--manifest` / a manifest path argument and offline verification
 |---|---|
 | rustc | |
 | cargo | |
-| soroban-sdk | `=26.0.1` (pinned in `soroban/Cargo.toml`) |
+| soroban-sdk | `=30.0.0` (pinned in `soroban/Cargo.toml`) |
 | Stellar CLI | |
 | Node.js | |
 | Hardhat | |
