@@ -1,4 +1,6 @@
-const baseUrl = process.env.SMOKE_BASE_URL || "http://127.0.0.1:3000";
+import { pathToFileURL } from "node:url";
+
+const defaultBaseUrl = process.env.SMOKE_BASE_URL || "http://127.0.0.1:3000";
 
 const postJson = (body) => ({
   method: "POST",
@@ -82,7 +84,31 @@ const checks = [
     name: "x402 terms exposes payment config",
     path: "/api/x402/terms",
     init: { method: "GET", headers: { Accept: "application/json" } },
-    validate: (body) => typeof body.priceUsd === "string" && typeof body.network === "string" && typeof body.payTo === "string",
+    validate: (body) =>
+      typeof body.priceUsd === "string" && Number.isFinite(Number(body.priceUsd)) && Number(body.priceUsd) > 0 &&
+      typeof body.network === "string" && body.network.length > 0 &&
+      typeof body.asset === "string" && body.asset.length > 0 &&
+      typeof body.payTo === "string" && body.payTo.length > 0 &&
+      typeof body.available === "boolean",
+  },
+  {
+    name: "wallet-session nonce issues time-bounded challenge",
+    path: "/api/wallet-session/nonce",
+    init: postJson({ walletAddress: "0x0000000000000000000000000000000000000001", family: "evm" }),
+    skip: Boolean(process.env.SMOKE_SKIP_WALLET_NONCE),
+    validate: (body) => {
+      const issued = Date.parse(body.issuedAt);
+      const expires = Date.parse(body.expiresAt);
+      const ttlMs = expires - issued;
+      return typeof body.nonce === "string" && body.nonce.length >= 16 && body.family === "evm" && ttlMs > 0 && ttlMs <= 10 * 60_000;
+    },
+  },
+  {
+    name: "auto-mode kill-switch rejects anonymous callers",
+    path: "/api/auto-mode/kill-switch",
+    init: postJson({ action: "engage", reason: "smoke-anonymous-probe" }),
+    expectedStatus: 401,
+    validate: () => true,
   },
   {
     name: "x402 deep scan premium unlock with valid payment sig",
@@ -94,72 +120,81 @@ const checks = [
   },
 ];
 
-for (const check of checks) {
-  if (check.skip) {
-    console.log(`smoke-api: ${check.name} skipped`);
-    continue;
+export async function runSmoke({ baseUrl = defaultBaseUrl, fetchImpl = fetch } = {}) {
+  for (const check of checks) {
+    if (check.skip) {
+      console.log(`smoke-api: ${check.name} skipped`);
+      continue;
+    }
+
+    const response = await fetchImpl(`${baseUrl}${check.path}`, check.init);
+
+    if (check.expectedStatus && response.status !== check.expectedStatus) {
+      throw new Error(`${check.name} failed with HTTP ${response.status}, expected ${check.expectedStatus}`);
+    }
+
+    if (!check.expectedStatus && !response.ok) {
+      throw new Error(`${check.name} failed with HTTP ${response.status}`);
+    }
+
+    const body = await response.json().catch(() => ({}));
+
+    if (!check.validate(body, response)) {
+      throw new Error(`${check.name} returned unexpected payload`);
+    }
+
+    console.log("=> Waiting for API to become ready...");
+
+    if (process.env.APP_MODE === 'production') {
+      console.log("Smoke test running in production mode");
+    } else {
+      console.log("Smoke test running in dev mode, expecting seeded environment.");
+    }
   }
 
-  const response = await fetch(`${baseUrl}${check.path}`, check.init);
+  // Security header assertions — verified on both the HTML root and the health API route.
+  const REQUIRED_SECURITY_HEADERS = [
+    { key: "x-content-type-options", expected: "nosniff" },
+    { key: "x-frame-options", expected: "DENY" },
+    { key: "referrer-policy", expected: "strict-origin-when-cross-origin" },
+    { key: "strict-transport-security", startsWith: "max-age=" },
+    { key: "content-security-policy", contains: "default-src" },
+  ];
 
-  if (check.expectedStatus && response.status !== check.expectedStatus) {
-    throw new Error(`${check.name} failed with HTTP ${response.status}, expected ${check.expectedStatus}`);
-  }
+  const SECURITY_HEADER_PATHS = ["/", "/api/health"];
 
-  if (!check.expectedStatus && !response.ok) {
-    throw new Error(`${check.name} failed with HTTP ${response.status}`);
-  }
+  for (const path of SECURITY_HEADER_PATHS) {
+    const res = await fetchImpl(`${baseUrl}${path}`, { method: "GET" });
 
-  const body = await response.json().catch(() => ({}));
+    for (const rule of REQUIRED_SECURITY_HEADERS) {
+      const value = res.headers.get(rule.key) ?? "";
 
-  if (!check.validate(body, response)) {
-    throw new Error(`${check.name} returned unexpected payload`);
-  }
+      if (rule.expected !== undefined && value.toLowerCase() !== rule.expected.toLowerCase()) {
+        throw new Error(
+          `security-headers [${path}]: ${rule.key} expected "${rule.expected}", got "${value}"`
+        );
+      }
 
-  console.log("=> Waiting for API to become ready...");
+      if (rule.startsWith !== undefined && !value.startsWith(rule.startsWith)) {
+        throw new Error(
+          `security-headers [${path}]: ${rule.key} expected to start with "${rule.startsWith}", got "${value}"`
+        );
+      }
 
-  if (process.env.APP_MODE === 'production') {
-    console.log("Smoke test running in production mode");
-  } else {
-    console.log("Smoke test running in dev mode, expecting seeded environment.");
+      if (rule.contains !== undefined && !value.includes(rule.contains)) {
+        throw new Error(
+          `security-headers [${path}]: ${rule.key} expected to contain "${rule.contains}", got "${value}"`
+        );
+      }
+    }
+
+    console.log(`smoke-api: security headers OK [${path}]`);
   }
 }
 
-// Security header assertions — verified on both the HTML root and the health API route.
-const REQUIRED_SECURITY_HEADERS = [
-  { key: "x-content-type-options", expected: "nosniff" },
-  { key: "x-frame-options", expected: "DENY" },
-  { key: "referrer-policy", expected: "strict-origin-when-cross-origin" },
-  { key: "strict-transport-security", startsWith: "max-age=" },
-  { key: "content-security-policy", contains: "default-src" },
-];
-
-const SECURITY_HEADER_PATHS = ["/", "/api/health"];
-
-for (const path of SECURITY_HEADER_PATHS) {
-  const res = await fetch(`${baseUrl}${path}`, { method: "GET" });
-
-  for (const rule of REQUIRED_SECURITY_HEADERS) {
-    const value = res.headers.get(rule.key) ?? "";
-
-    if (rule.expected !== undefined && value.toLowerCase() !== rule.expected.toLowerCase()) {
-      throw new Error(
-        `security-headers [${path}]: ${rule.key} expected "${rule.expected}", got "${value}"`
-      );
-    }
-
-    if (rule.startsWith !== undefined && !value.startsWith(rule.startsWith)) {
-      throw new Error(
-        `security-headers [${path}]: ${rule.key} expected to start with "${rule.startsWith}", got "${value}"`
-      );
-    }
-
-    if (rule.contains !== undefined && !value.includes(rule.contains)) {
-      throw new Error(
-        `security-headers [${path}]: ${rule.key} expected to contain "${rule.contains}", got "${value}"`
-      );
-    }
-  }
-
-  console.log(`smoke-api: security headers OK [${path}]`);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runSmoke().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
 }

@@ -139,7 +139,7 @@ npx playwright test e2e/specs/signing-inspector.spec.ts
 ```
 
 The focused suite runs on every pull request through
-`.github/workflows/feature-signing-inspector.yml`. Every fixture is built in
+`.github/workflows/feature-checks.yml`. Every fixture is built in
 process: calldata is assembled from its selector and argument words, and
 Stellar envelopes are built with the installed SDK from a fixed seed, so the
 XDR strings are reproduced by running the file rather than pasted from a

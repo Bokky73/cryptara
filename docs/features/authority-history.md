@@ -65,4 +65,4 @@ npx playwright test e2e/specs/authority-history.spec.ts --project=chromium-deskt
 
 Fixtures use an in-memory RPC. No live wallet, funds, paid API, or public RPC
 service is required. The focused suite runs on pull requests through
-`.github/workflows/feature-authority-history.yml`.
+`.github/workflows/feature-checks.yml`.

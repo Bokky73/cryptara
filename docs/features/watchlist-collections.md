@@ -140,5 +140,5 @@ npx playwright test e2e/specs/watchlist-collections.spec.ts
 ```
 
 The focused suite and the migration job both run on every pull request through
-`.github/workflows/feature-watchlist-collections.yml`. No test needs a
+`.github/workflows/feature-checks.yml`. No test needs a
 database, funds, keys or paid services.

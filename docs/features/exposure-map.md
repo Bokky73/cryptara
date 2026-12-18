@@ -99,7 +99,7 @@ npx --prefix frontend playwright test e2e/specs/exposure-map.spec.ts
 npm run quality:gate
 ```
 
-CI runs the focused suite in `.github/workflows/feature-exposure-map.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 
