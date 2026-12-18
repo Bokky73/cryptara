@@ -53,6 +53,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
 
+      - name: Install read-client dependencies
+        run: npm ci --prefix packages/read-client
+
       - name: Run quality gate
         run: npm run quality:gate
 
@@ -167,6 +170,73 @@ jobs:
           bash scripts/deploy-policy-soroban.sh --dry-run testnet release-manifests/latest.json 2>&1 || true
         env:
           SOROBAN_SECRET_KEY: "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+  soroban-budget-gate:
+    name: Soroban WASM size and budget gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@2b28c52cef68d77e9a4de0b428559db37728c04f # 1.93.0
+        with:
+          targets: wasm32v1-none
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@f0deed1e0edfc6a9be95417288c0e1099b1eeec3 # v2.7.7
+        with:
+          workspaces: soroban -> target
+          cache-targets: false
+          cache-on-failure: true
+
+      - name: Cache Stellar CLI
+        id: cache-stellar-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/stellar
+          key: stellar-cli-${{ runner.os }}-${{ env.STELLAR_CLI_VERSION }}
+
+      - name: Install Stellar CLI
+        if: steps.cache-stellar-cli.outputs.cache-hit != 'true'
+        run: cargo install --locked stellar-cli --version ${{ env.STELLAR_CLI_VERSION }}
+
+      - name: Build optimized WASM and enforce size budgets
+        run: node scripts/check-soroban-wasm-budgets.mjs --build
+
+      - name: Soroban CPU/memory budget tests
+        run: cargo test --locked --manifest-path soroban/Cargo.toml budget
+
+  hardhat-coverage-gate:
+    name: Hardhat coverage floor
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/contracts
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/contracts/package-lock.json
+
+      - name: Install contract dependencies
+        run: npm ci
+
+      - name: Solidity coverage
+        run: npm run coverage
+
+      - name: Enforce coverage floor (>= 90% statements and branches)
+        run: npm run coverage:check
 
   api-smoke:
     name: API smoke
