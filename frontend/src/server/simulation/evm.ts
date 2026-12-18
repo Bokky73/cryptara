@@ -83,6 +83,23 @@ export type EvmSimulationTransport = {
   call: (args: { account: Address; to: Address; data: `0x${string}`; value: bigint }) => Promise<`0x${string}`>;
   estimateGas: (args: { account: Address; to: Address; data: `0x${string}`; value: bigint }) => Promise<bigint>;
   getGasPrice?: () => Promise<bigint>;
+  /** Optional EIP-1559 fee history query (baseFeePerGas + reward percentiles). */
+  getFeeHistory?: (args: {
+    blockCount: number;
+    newestBlock: "latest" | bigint;
+    rewardPercentiles: number[];
+  }) => Promise<{
+    baseFeePerGas?: bigint[];
+    reward?: bigint[][];
+    oldestBlock?: bigint;
+  }>;
+  /** Optional `debug_traceCall` with the `callTracer` tracer. */
+  traceCall?: (args: {
+    account: Address;
+    to: Address;
+    data: `0x${string}`;
+    value: bigint;
+  }) => Promise<EvmCallTrace | undefined>;
 };
 
 export type EvmSimulationOptions = {
@@ -121,13 +138,26 @@ export function createEvmSimulationTransport(
   network: string,
   options: { rpcUrl?: string; timeoutMs?: number } = {},
 ): EvmSimulationTransport {
+  const rpcUrl = options.rpcUrl ?? resolveEvmRpcUrl(network, options.rpcUrl);
   const client: PublicClient = createPublicClient({
-    transport: http(options.rpcUrl ?? resolveEvmRpcUrl(network, options.rpcUrl), {
+    transport: http(rpcUrl, {
       batch: true,
       timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     }),
     chain: undefined,
   });
+
+  const rawRpc = async <T>(method: string, params: unknown[]): Promise<T> => {
+    const response = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    if (!response.ok) throw new Error(`RPC ${method} failed with HTTP ${response.status}`);
+    const payload = (await response.json()) as { result?: T; error?: { message?: string } };
+    if (payload.error) throw new Error(payload.error.message ?? `RPC ${method} error`);
+    return payload.result as T;
+  };
 
   return {
     getChainId: () => client.getChainId(),
@@ -144,7 +174,235 @@ export function createEvmSimulationTransport(
     },
     estimateGas: (args) => client.estimateGas(args),
     getGasPrice: () => client.getGasPrice(),
+    getFeeHistory: async ({ blockCount, newestBlock, rewardPercentiles }) => {
+      const newest = typeof newestBlock === "bigint" ? `0x${newestBlock.toString(16)}` : newestBlock;
+      const result = await rawRpc<{
+        baseFeePerGas?: string[];
+        reward?: string[][];
+        oldestBlock?: string;
+      }>("eth_feeHistory", [blockCount, newest, rewardPercentiles]);
+      return {
+        baseFeePerGas: result.baseFeePerGas?.map((v) => BigInt(v)),
+        reward: result.reward?.map((row) => row.map((v) => BigInt(v))),
+        oldestBlock: result.oldestBlock ? BigInt(result.oldestBlock) : undefined,
+      };
+    },
+    traceCall: async (args) => {
+      const result = await rawRpc<EvmCallTrace | undefined>("debug_traceCall", [
+        {
+          from: args.account,
+          to: args.to,
+          data: args.data,
+          value: `0x${args.value.toString(16)}`,
+        },
+        "latest",
+        { tracer: "callTracer" },
+      ]);
+      return result;
+    },
   };
+}
+
+// ─── EIP-1559 fee estimation ───────────────────────────────────────────
+
+export type EvmFeeTier = {
+  maxFeePerGasWei: string;
+  maxPriorityFeePerGasWei: string;
+  maxFeePerGasEth: string;
+  maxPriorityFeePerGasEth: string;
+};
+
+export type EvmFeeEstimate = {
+  /** `eip1559` when fee history was available, `legacy` when only gasPrice was available. */
+  mode: "eip1559" | "legacy";
+  low: EvmFeeTier;
+  standard: EvmFeeTier;
+  fast: EvmFeeTier;
+};
+
+const WEI_PER_ETH = 1_000_000_000_000_000_000n;
+
+function weiToEthString(wei: bigint): string {
+  const whole = wei / WEI_PER_ETH;
+  const frac = wei % WEI_PER_ETH;
+  if (frac === 0n) return whole.toString();
+  const fracStr = frac.toString().padStart(18, "0").replace(/0+$/, "");
+  return `${whole}.${fracStr}`;
+}
+
+function buildFeeTier(maxFeePerGas: bigint, maxPriorityFeePerGas: bigint): EvmFeeTier {
+  return {
+    maxFeePerGasWei: maxFeePerGas.toString(),
+    maxPriorityFeePerGasWei: maxPriorityFeePerGas.toString(),
+    maxFeePerGasEth: weiToEthString(maxFeePerGas),
+    maxPriorityFeePerGasEth: weiToEthString(maxPriorityFeePerGas),
+  };
+}
+
+/**
+ * Computes low/standard/fast EIP-1559 fee bounds from `eth_feeHistory` data.
+ * Falls back to a legacy `eth_gasPrice`-derived estimate when the chain does
+ * not expose EIP-1559 fee history.
+ */
+export function computeEvmFeeEstimate(input: {
+  baseFeePerGas?: bigint[];
+  reward?: bigint[][];
+  gasPrice?: bigint;
+}): EvmFeeEstimate | undefined {
+  const baseFees = input.baseFeePerGas ?? [];
+  const latestBaseFee = baseFees.length > 0 ? baseFees[baseFees.length - 1] : undefined;
+
+  if (latestBaseFee !== undefined && latestBaseFee > 0n) {
+    const rewards = input.reward ?? [];
+    const percentile = (index: number, fallback: bigint): bigint => {
+      const values = rewards
+        .map((row) => row[index])
+        .filter((v): v is bigint => typeof v === "bigint");
+      if (values.length === 0) return fallback;
+      const sorted = [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return sorted[Math.floor(sorted.length / 2)];
+    };
+
+    const lowPriority = percentile(0, 1_000_000_000n);
+    const standardPriority = percentile(1, lowPriority);
+    const fastPriority = percentile(2, standardPriority);
+
+    const tier = (priority: bigint): EvmFeeTier =>
+      buildFeeTier(latestBaseFee * 2n + priority, priority);
+
+    return {
+      mode: "eip1559",
+      low: tier(lowPriority),
+      standard: tier(standardPriority),
+      fast: tier(fastPriority),
+    };
+  }
+
+  if (input.gasPrice !== undefined && input.gasPrice > 0n) {
+    const gasPrice = input.gasPrice;
+    const low = buildFeeTier(gasPrice, gasPrice);
+    const standard = buildFeeTier((gasPrice * 12n) / 10n, (gasPrice * 12n) / 10n);
+    const fast = buildFeeTier((gasPrice * 15n) / 10n, (gasPrice * 15n) / 10n);
+    return { mode: "legacy", low, standard, fast };
+  }
+
+  return undefined;
+}
+
+// ─── Balance-diff extraction (trace + logs) ────────────────────────────
+
+export type EvmCallTrace = {
+  from?: string;
+  to?: string;
+  value?: string;
+  input?: string;
+  output?: string;
+  error?: string;
+  calls?: EvmCallTrace[];
+  logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
+};
+
+export type EvmBalanceDiffSource = "trace" | "calldata_estimate" | "unavailable";
+
+export type EvmTokenDelta = {
+  token: string;
+  amount: string;
+  direction: "in" | "out";
+};
+
+export type EvmApproval = {
+  token: string;
+  spender: string;
+  amount: string;
+};
+
+export type EvmBalanceDiff = {
+  source: EvmBalanceDiffSource;
+  inflows: EvmTokenDelta[];
+  outflows: EvmTokenDelta[];
+  approvals: EvmApproval[];
+};
+
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const APPROVAL_TOPIC = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
+
+function topicToAddress(topic: string | undefined): string | undefined {
+  if (!topic || topic.length < 42) return undefined;
+  return `0x${topic.slice(-40)}`.toLowerCase();
+}
+
+function collectTraceLogs(trace: EvmCallTrace | undefined): Array<{ address?: string; topics?: string[]; data?: string }> {
+  if (!trace) return [];
+  const logs: Array<{ address?: string; topics?: string[]; data?: string }> = [];
+  if (trace.logs) logs.push(...trace.logs);
+  for (const child of trace.calls ?? []) {
+    logs.push(...collectTraceLogs(child));
+  }
+  return logs;
+}
+
+/**
+ * Parses ERC-20 `Transfer` and `Approval` logs into balance deltas and
+ * approvals relative to the transaction sender.
+ */
+export function parseErc20Logs(
+  logs: Array<{ address?: string; topics?: string[]; data?: string }>,
+  sender: string,
+): { inflows: EvmTokenDelta[]; outflows: EvmTokenDelta[]; approvals: EvmApproval[] } {
+  const normalizedSender = sender.toLowerCase();
+  const inflows: EvmTokenDelta[] = [];
+  const outflows: EvmTokenDelta[] = [];
+  const approvals: EvmApproval[] = [];
+
+  for (const log of logs) {
+    const topics = log.topics ?? [];
+    const topic0 = topics[0]?.toLowerCase();
+    const token = (log.address ?? "").toLowerCase();
+    if (!token) continue;
+
+    if (topic0 === TRANSFER_TOPIC && topics.length >= 3) {
+      const from = topicToAddress(topics[1]);
+      const to = topicToAddress(topics[2]);
+      const amount = log.data && log.data !== "0x" ? BigInt(log.data).toString() : "0";
+      if (to === normalizedSender) inflows.push({ token, amount, direction: "in" });
+      if (from === normalizedSender) outflows.push({ token, amount, direction: "out" });
+    } else if (topic0 === APPROVAL_TOPIC && topics.length >= 3) {
+      const owner = topicToAddress(topics[1]);
+      const spender = topicToAddress(topics[2]);
+      const amount = log.data && log.data !== "0x" ? BigInt(log.data).toString() : "0";
+      if (owner === normalizedSender && spender) {
+        approvals.push({ token, spender, amount });
+      }
+    }
+  }
+
+  return { inflows, outflows, approvals };
+}
+
+/**
+ * Extracts balance deltas from a `callTracer` trace when available, otherwise
+ * degrades gracefully to `unavailable` (or `calldata_estimate` when the
+ * caller supplies a best-effort estimate).
+ */
+export function extractEvmBalanceDiff(input: {
+  trace?: EvmCallTrace;
+  sender: string;
+  calldataEstimate?: { inflows?: EvmTokenDelta[]; outflows?: EvmTokenDelta[]; approvals?: EvmApproval[] };
+}): EvmBalanceDiff {
+  if (input.trace) {
+    const logs = collectTraceLogs(input.trace);
+    const parsed = parseErc20Logs(logs, input.sender);
+    return { source: "trace", ...parsed };
+  }
+  if (input.calldataEstimate) {
+    return {
+      source: "calldata_estimate",
+      inflows: input.calldataEstimate.inflows ?? [],
+      outflows: input.calldataEstimate.outflows ?? [],
+      approvals: input.calldataEstimate.approvals ?? [],
+    };
+  }
+  return { source: "unavailable", inflows: [], outflows: [], approvals: [] };
 }
 
 // ─── Revert decoding ───────────────────────────────────────────────────
@@ -223,250 +481,6 @@ function buildFailureResult(
       ...base,
       status: "failed",
       error: { code: "wrong_network", message: "The EVM RPC serves a different chain.", retryable: false, detail: message },
-      diagnostics: ["Chain ID verification failed."],
-      detail: `EVM simulation failed closed: wrong network (expected chainId ${chainId}).`,
-    };
-  }
+      diagnostics: ["Chain 
 
-  if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("abort")) {
-    return {
-      ...base,
-      status: "unavailable",
-      error: { code: "timeout", message: "EVM simulation timed out.", retryable: true, detail: message },
-      detail: "EVM simulation is unavailable because the provider timed out.",
-    };
-  }
-
-  return {
-    ...base,
-    status: "unavailable",
-    error: { code: "provider_unavailable", message: "EVM simulation is unavailable.", retryable: true, detail: message },
-    detail: "EVM simulation is unavailable. The provider did not return a usable result.",
-  };
-}
-
-// ─── Main adapter ──────────────────────────────────────────────────────
-
-export async function simulateEvmTransaction(
-  request: EvmSimulationRequest,
-  options: EvmSimulationOptions = {},
-): Promise<SimulationResult> {
-  const now = options.now ?? Date.now;
-  const config: SimulationProviderConfig = {
-    ...defaultSimulationProviderConfig,
-    timeoutMs: options.timeoutMs ?? defaultSimulationProviderConfig.timeoutMs,
-    retries: options.retries ?? defaultSimulationProviderConfig.retries,
-    backoffMs: options.backoffMs ?? defaultSimulationProviderConfig.backoffMs,
-    maxStateAge: options.maxStateAge ?? defaultSimulationProviderConfig.maxStateAge,
-  };
-
-  const configured = getConfiguredEvmSimulationProvider();
-  const provider: SimulationProvider = options.providerOverride ?? request.providerOverride ?? configured.provider;
-
-  if (provider === "tenderly" && !configured.available) {
-    return {
-      provider,
-      status: "unavailable",
-      chain: request.chain,
-      chainFamily: "evm",
-      network: request.chain,
-      checkedAt: new Date(now()).toISOString(),
-      binding: { transactionHash: "", quoteHash: request.quoteHash },
-      error: {
-        code: "provider_unavailable",
-        message: "Tenderly simulation credentials are not configured.",
-        retryable: false,
-        detail: configured.detail,
-      },
-      detail: "EVM simulation is unavailable: Tenderly credentials are missing. Configure SIMULATION_EVM_PROVIDER=tenderly with TENDERLY_* secrets or switch to eth_call.",
-    };
-  }
-
-  if (provider === "alchemy" && !configured.available) {
-    return {
-      provider,
-      status: "unavailable",
-      chain: request.chain,
-      chainFamily: "evm",
-      network: request.chain,
-      checkedAt: new Date(now()).toISOString(),
-      binding: { transactionHash: "", quoteHash: request.quoteHash },
-      error: {
-        code: "provider_unavailable",
-        message: "Alchemy simulation credentials are not configured.",
-        retryable: false,
-        detail: configured.detail,
-      },
-      detail: "EVM simulation is unavailable: Alchemy credentials are missing.",
-    };
-  }
-
-  if (provider !== "eth_call" && provider !== "tenderly" && provider !== "alchemy") {
-    return {
-      provider,
-      status: "unsupported",
-      chain: request.chain,
-      chainFamily: "evm",
-      network: request.chain,
-      checkedAt: new Date(now()).toISOString(),
-      binding: { transactionHash: "", quoteHash: request.quoteHash },
-      error: {
-        code: "unsupported_route",
-        message: `Unsupported EVM simulation provider: ${provider}`,
-        retryable: false,
-      },
-      detail: `EVM simulation is unsupported for provider ${provider}.`,
-    };
-  }
-
-  const resolvedChainId = resolveEvmChainId(request.chain);
-  if (resolvedChainId !== undefined && resolvedChainId !== request.chainId) {
-    return {
-      provider,
-      status: "failed",
-      chain: request.chain,
-      chainFamily: "evm",
-      network: request.chain,
-      checkedAt: new Date(now()).toISOString(),
-      binding: { transactionHash: "", quoteHash: request.quoteHash },
-      error: {
-        code: "invalid_request",
-        message: `Request chainId ${request.chainId} does not match configured chain ${request.chain} (${resolvedChainId}).`,
-        retryable: false,
-      },
-      diagnostics: ["Chain ID mismatch between the request and the configured network."],
-      detail: "EVM simulation failed closed: chain ID mismatch.",
-    };
-  }
-
-  const network = request.chain;
-  const transactionHash = hashPreparedTransaction({
-    chainFamily: "evm",
-    network,
-    rawPayload: request.data,
-    to: request.to,
-    value: request.value,
-    chainId: request.chainId,
-    from: request.walletAddress,
-  });
-  const binding = { transactionHash, quoteHash: request.quoteHash };
-  const from = request.walletAddress.toLowerCase() as Address;
-  const to = request.to.toLowerCase() as Address;
-  const value = BigInt(request.value ?? "0");
-
-  let transport = options.transport;
-  if (!transport) {
-    try {
-      transport = createEvmSimulationTransport(network, {
-        rpcUrl: options.rpcUrlOverride ?? request.rpcUrlOverride,
-        timeoutMs: options.timeoutMs,
-      });
-    } catch (error) {
-      return buildFailureResult(request, binding, network, request.chainId, error, options);
-    }
-  }
-
-  try {
-    const [chainId, blockNumber] = await Promise.all([transport.getChainId(), transport.getBlockNumber()]);
-
-    if (chainId !== request.chainId) {
-      return {
-        provider,
-        status: "failed",
-        chain: request.chain,
-        chainFamily: "evm",
-        network,
-        checkedAt: new Date(now()).toISOString(),
-        binding,
-        blockNumber: Number(blockNumber),
-        error: {
-          code: "wrong_network",
-          message: `The EVM RPC serves chainId ${chainId} but the prepared transaction targets chainId ${request.chainId}.`,
-          retryable: false,
-        },
-        diagnostics: ["Chain ID verification failed."],
-        detail: "EVM simulation failed closed: the provider serves a different network.",
-      };
-    }
-
-    if (options.expectedBlock !== undefined) {
-      const lag = options.expectedBlock - Number(blockNumber);
-      if (lag > config.maxStateAge) {
-        return {
-          provider,
-          status: "failed",
-          chain: request.chain,
-          chainFamily: "evm",
-          network,
-          checkedAt: new Date(now()).toISOString(),
-          binding,
-          blockNumber: Number(blockNumber),
-          error: {
-            code: "stale_state",
-            message: "The EVM provider is too far behind the expected block.",
-            retryable: true,
-            detail: `Provider block ${blockNumber} lags expected block ${options.expectedBlock} by ${lag}.`,
-          },
-          diagnostics: ["Stale block: provider state is too old to trust."],
-          detail: "EVM simulation failed closed: provider block is stale.",
-        };
-      }
-    }
-
-    const callArgs = { account: from, to, data: request.data as `0x${string}`, value };
-
-    // eth_call dry-run: strict:false returns the revert data instead of throwing.
-    const raw = await transport.call(callArgs);
-    const revert = decodeRevertReason(raw);
-
-    if (revert.revertReason) {
-      return {
-        provider,
-        status: "failed",
-        chain: request.chain,
-        chainFamily: "evm",
-        network,
-        checkedAt: new Date(now()).toISOString(),
-        binding,
-        blockNumber: Number(blockNumber),
-        simulatedAt: new Date(now()).toISOString(),
-        revertReason: revert.revertReason,
-        revertReasonHuman: revert.revertReasonHuman,
-        diagnostics: ["The simulated EVM call reverted."],
-        detail: `EVM simulation reverted: ${revert.revertReason}`,
-      };
-    }
-
-    const simulatedAt = new Date(now()).toISOString();
-    const gasUsed = await transport.estimateGas(callArgs);
-    const gasPrice = transport.getGasPrice ? await transport.getGasPrice().catch(() => undefined) : undefined;
-
-    return {
-      provider,
-      status: "passed",
-      chain: request.chain,
-      chainFamily: "evm",
-      network,
-      checkedAt: simulatedAt,
-      binding,
-      blockNumber: Number(blockNumber),
-      simulatedAt,
-      simulatedTxHash: transactionHash,
-      resources: {
-        gasUnits: String(gasUsed),
-        gasPrice: gasPrice ? String(gasPrice) : undefined,
-        fee: gasPrice ? String(gasUsed * gasPrice) : undefined,
-      },
-      diagnostics: ["Dry-run succeeded. No revert detected."],
-      detail: `EVM dry-run passed on ${network} (block ${blockNumber}).`,
-      providerMeta: {
-        provider,
-        network,
-        checkedAt: simulatedAt,
-        latencyMs: 0,
-      },
-    };
-  } catch (error) {
-    return buildFailureResult(request, binding, network, request.chainId, error, options);
-  }
-}
+/* … truncated 8646 chars — edit only what you need near the top … */

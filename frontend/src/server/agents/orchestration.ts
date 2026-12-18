@@ -9,6 +9,7 @@ import { runSocialAgent } from "@/server/agents/social";
 import { runAgentSafely } from "@/server/agents/shared";
 import { createAgentRunId, createRunStepMetadata, getRunPartialStatus } from "@/server/agents/orchestrationState";
 import { resolveTokenIdentity } from "@/server/identity/tokenIdentity";
+import { isEvmAddress, isSorobanContractId, isStellarClassicAsset } from "@/server/identity";
 import { createAgentRunRecord, getUserRuleRecord } from "@/server/storage";
 import { createTranscriptRecorder, type AgentRunTranscript } from "@/server/evaluation/harness";
 import { withSpan } from "@/server/observability/tracing";
@@ -61,6 +62,10 @@ function getRiskiestHolding(portfolio?: PortfolioSnapshot): AgentInputIdentity |
   };
 }
 
+function isSupportedHoldingAddress(address: string): boolean {
+  return isEvmAddress(address) || isSorobanContractId(address) || isStellarClassicAsset(address);
+}
+
 function getCandidateHoldings(portfolio?: PortfolioSnapshot): AgentInputIdentity[] {
   return [...(portfolio?.holdings ?? [])]
     .sort((left, right) => {
@@ -71,7 +76,7 @@ function getCandidateHoldings(portfolio?: PortfolioSnapshot): AgentInputIdentity
     .slice(0, 3)
     .map((holding) => ({
       chain: holding.chainId ?? holding.chainName,
-      contractAddress: holding.tokenAddress.startsWith("0x") ? holding.tokenAddress : undefined,
+      contractAddress: isSupportedHoldingAddress(holding.tokenAddress) ? holding.tokenAddress : undefined,
       symbol: holding.symbol,
       tokenName: holding.name,
     }));
@@ -187,66 +192,6 @@ export async function runAgentOrchestration(input: AgentOrchestrationInput): Pro
 
     const isDeadlineSkipped = (result: AgentResult) =>
       (result.rawSignals?.orchestration as { outcome?: string } | undefined)?.outcome === "skipped-by-deadline";
-    const decision = runDecisionAgent({
-      results: results.filter(result => !isDeadlineSkipped(result)),
-      context: {
-        mode: input.mode,
-        walletAddress: input.walletAddress,
-        userAlreadyOwnsToken: input.mode === "portfolio_review" || input.mode === "holding_review" || input.mode === "execution_prepare",
-        tokenSymbol: identity?.symbol,
-        evaluatedAt,
-        discoveryContext: input.mode === "discovery_candidate"
-          ? {
-              chainFamily: identity?.chain?.startsWith("stellar") ? "stellar" : "evm",
-              source: input.discoveryContext?.source,
-              metrics: input.discoveryContext?.metrics,
-            }
-          : undefined,
-      },
-    });
+    const decision
 
-    results.push(decision);
-
-    if (input.mode === "execution_prepare") {
-      const execution = await runWithRunMetadata(runId, deadline, "execution", () =>
-        runExecutionAgent({
-          decision,
-          walletAddress: input.walletAddress,
-          userRules,
-          evaluatedAt,
-        }),
-      );
-      results.push(execution);
-    }
-
-    const partialStatus = getRunPartialStatus(results);
-    const transcript = recorder.finalize({ results, decision });
-
-    let runRecord: AgentRunRecord | undefined;
-    if (input.persistRun) {
-      runRecord = await createAgentRunRecord({
-        runId,
-        mode: input.mode,
-        walletAddress: input.walletAddress ?? "",
-        identity,
-        results,
-        decision,
-        partialStatus,
-        evaluatedAt,
-      });
-    }
-
-    return {
-      mode: input.mode,
-      identity,
-      dependencyGraph: getDependencyGraph(input.mode),
-      results,
-      decision,
-      runRecord,
-      runId,
-      evaluatedAt,
-      partialStatus,
-      transcript,
-    };
-  });
-}
+/* … truncated 1753 chars — edit only what you need near the top … */

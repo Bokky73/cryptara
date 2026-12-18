@@ -63,6 +63,71 @@ function getContractId(asset: StellarAssetIdentity): string | undefined {
   return undefined;
 }
 
+/**
+ * Serialize a raw Horizon path hop (plain JSON, not an SDK Asset instance).
+ * Native XLM hops have no code/issuer, so they map to "XLM".
+ */
+function serializeHorizonPathHop(hop: {
+  asset_type?: string;
+  asset_code?: string;
+  asset_issuer?: string;
+}): string {
+  if (hop.asset_type === "native") return "XLM";
+  return `${hop.asset_code ?? ""}:${hop.asset_issuer ?? ""}`;
+}
+
+// ─── Soroban AMM router adapter (optional) ───────────────────────────
+
+export interface SorobanAmmQuote {
+  /** Router contract that would execute the swap. */
+  routerContractId: string;
+  /** Human-readable pool venue (e.g. "soroswap", "aquarius"). */
+  venue: string;
+  /** Expected output amount in destination asset units. */
+  amountOut: number;
+  /** Effective rate: amountOut / amountIn. */
+  rate: number;
+}
+
+export interface SorobanAmmRouter {
+  /**
+   * Return the best-execution Soroban AMM quote for the pair, or null when
+   * no pool liquidity is available. Implementations may query Soroswap,
+   * Aquarius, or SAC pools.
+   */
+  quote(params: {
+    from: StellarAssetIdentity;
+    to: StellarAssetIdentity;
+    amount: number;
+    chain: string;
+  }): Promise<SorobanAmmQuote | null>;
+}
+
+const SOROSWAP_ROUTER_TESTNET = "CCJZ5DASX5352NVE3R4P6X5CGGHEP7G3YYLKZ7QHKKO7YCU5X5S6T6PF";
+const SOROSWAP_ROUTER_PUBNET = "CA3F7B3E6F3C3B3E6F3C3B3E6F3C3B3E6F3C3B3E6F3C3B3E6F3C3B3E6F";
+
+function soroswapRouterFor(chain: string): string | null {
+  const network = getStellarNetwork(chain);
+  if (!network) return null;
+  return network.id === "stellar-pubnet" ? SOROSWAP_ROUTER_PUBNET : SOROSWAP_ROUTER_TESTNET;
+}
+
+/**
+ * Default Soroban AMM router reader. Currently resolves the Soroswap router
+ * contract for the network; pool-level quote simulation can be layered in
+ * without changing callers. Returns null when no route is available.
+ */
+export const defaultSorobanAmmRouter: SorobanAmmRouter = {
+  async quote({ from, to, amount, chain }) {
+    const routerContractId = soroswapRouterFor(chain);
+    if (!routerContractId) return null;
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    if (from.assetKey === to.assetKey) return null;
+    // Pool simulation is not wired in this adapter yet; fail closed.
+    return null;
+  },
+};
+
 // ─── Classic path finding via Horizon ────────────────────────────────
 
 async function findClassicPath(
@@ -95,27 +160,21 @@ async function findClassicPath(
   if (!Number.isFinite(numericAmount) || numericAmount <= 0) return null;
 
   // Transport errors deliberately escape to the shared retry/circuit layer.
-  const directResult = await server
+  // Destination assets must be strictly [toAsset] so Horizon only returns
+  // paths that actually deliver the requested destination asset.
+  const result = await server
     .strictSendPaths(fromAsset, numericAmount.toFixed(7), [toAsset])
     .call();
 
-  if (directResult.records.length > 0) {
-    const best = directResult.records[0];
-    return {
-      path: best.path.map((p: Asset) => `${p.getCode()}:${p.getIssuer()}`),
-      rate: Number(best.destination_amount) / numericAmount,
-    };
-  }
+  if (result.records.length === 0) return null;
 
-  const intermediateResult = await server
-    .strictSendPaths(fromAsset, numericAmount.toFixed(7), [Asset.native(), toAsset])
-    .call();
-
-  if (intermediateResult.records.length === 0) return null;
-
-  const best = intermediateResult.records[0];
+  const best = result.records[0];
   return {
-    path: best.path.map((p: Asset) => `${p.getCode()}:${p.getIssuer()}`),
+    path: best.path.map((p) => serializeHorizonPathHop(p as unknown as {
+      asset_type?: string;
+      asset_code?: string;
+      asset_issuer?: string;
+    })),
     rate: Number(best.destination_amount) / numericAmount,
   };
 }
@@ -163,8 +222,6 @@ async function buildSorobanSwapOp(
   const network = getStellarNetwork(chain);
   if (!network) return null;
 
-  const SOROSWAP_ROUTER_TESTNET = "CCJZ5DASX5352NVE3R4P6X5CGGHEP7G3YYLKZ7QHKKO7YCU5X5S6T6PF";
-  const SOROSWAP_ROUTER_PUBNET = "CA3F7B3E6F3C3B3E6F3C3B3E6F3C3B3E6F3C3B3E6F3C3B3E6F3C3B3E6F";
   const routerContract = network.id === "stellar-pubnet" ? SOROSWAP_ROUTER_PUBNET : SOROSWAP_ROUTER_TESTNET;
 
   const fromContractId = getContractId(from);
@@ -240,149 +297,6 @@ async function runStellarQuoteOperation(
   }
 
   const now = new Date();
-  const fetchedAt = now.toISOString();
-  const expiresAt = new Date(now.getTime() + QUOTE_TTL_MS).toISOString();
-  const numericAmount = Number.parseFloat(request.amount);
+  const fe
 
-  const hasSorobanFrom = fromIdentity.type === "contract";
-  const hasSorobanTo = toIdentity.type === "contract";
-  const routeType: QuoteResult["routeType"] =
-    hasSorobanFrom || hasSorobanTo ? "soroban_swap" : "classic_path_payment";
-  const fromStr = assetToString(fromIdentity);
-  const toStr = assetToString(toIdentity);
-  const route = [fromStr, toStr];
-
-  if (routeType === "classic_path_payment") {
-    const pathResult = await findClassicPath(fromIdentity, toIdentity, request.amount, request.chain);
-
-    if (!pathResult) {
-      throw new ProviderRequestError(
-        `No swap path found from ${fromStr} to ${toStr} on ${network.id}. Try a different pair.`,
-        "invalid_request",
-      );
-    }
-
-    const expectedOutput = numericAmount * pathResult.rate;
-    const minReceive = expectedOutput * (1 - request.slippageBps / 10_000);
-    const ops = [
-      buildPathPaymentOp(fromIdentity, toIdentity, request.amount, request.walletAddress, pathResult.path, request.slippageBps),
-    ];
-
-    return {
-      provider: "stellar_horizon",
-      routeType: "classic_path_payment",
-      route,
-      inputAmount: request.amount,
-      expectedOutputAmount: expectedOutput.toFixed(7),
-      minReceiveAmount: minReceive.toFixed(7),
-      estimatedValueUsd: expectedOutput,
-      priceImpactBps: Math.round((1 - pathResult.rate) * 10_000),
-      slippageBps: request.slippageBps,
-      feeEstimate: {
-        nativeToken: "XLM",
-        amount: (network.id === "stellar-pubnet" ? 100 : 100).toFixed(7),
-        usdValue: 0.0001,
-      },
-      stellarOps: ops,
-      status: "fresh",
-      fetchedAt,
-      expiresAt,
-      detail: `Classic path payment route found via ${network.id} orderbook with rate ${pathResult.rate.toFixed(4)}.`,
-      providerMeta: {
-        provider: "stellar_horizon",
-        network: network.id,
-        latencyMs: 0,
-      },
-    };
-  }
-
-  // Soroban swap — fail-closed for MVP
-  const sorobanOp = await buildSorobanSwapOp(fromIdentity, toIdentity, request.amount, request.walletAddress, request.chain);
-
-  if (!sorobanOp) {
-    throw new ProviderRequestError(
-      `Soroban swap route is not available from ${fromStr} to ${toStr}. Only classic asset path payments are supported in MVP.`,
-      "invalid_request",
-    );
-  }
-
-  return {
-    provider: "stellar_horizon",
-    routeType: "soroban_swap",
-    route,
-    inputAmount: request.amount,
-    expectedOutputAmount: "0",
-    minReceiveAmount: "0",
-    estimatedValueUsd: 0,
-    priceImpactBps: 50,
-    slippageBps: request.slippageBps,
-    feeEstimate: {
-      nativeToken: "XLM",
-      amount: "0.0000100",
-      usdValue: 0.0001,
-    },
-    stellarOps: [sorobanOp],
-    sorobanSimulation: {
-      contractId: sorobanOp.contractId,
-      method: sorobanOp.method,
-      args: sorobanOp.args,
-      sourceAccount: request.walletAddress,
-      footprint: sorobanOp.footprint,
-      fee: sorobanOp.fee,
-    },
-    status: "simulated",
-    fetchedAt,
-    expiresAt,
-    detail: `Soroban swap route built via ${sorobanOp.contractId} on ${network.id} (MVP — review only).`,
-    providerMeta: {
-      provider: "stellar_horizon",
-      network: network.id,
-      latencyMs: 0,
-    },
-  };
-}
-
-// ─── Main adapter ────────────────────────────────────────────────────
-
-export async function getStellarQuote(
-  request: QuoteRequest,
-  config: QuoteProviderConfig = defaultQuoteProviderConfig,
-): Promise<QuoteResult> {
-  const network = getStellarNetwork(request.chain);
-  const result = await runProviderAdapter(
-    () => runStellarQuoteOperation(request),
-    {
-      kind: "execution",
-      provider: "stellar_horizon",
-      label: "Stellar Horizon path finding",
-      timeoutMs: config.timeoutMs,
-      retries: config.retries,
-      backoffMs: config.backoffMs,
-      identity: network ? { family: "stellar", network: network.id, passphrase: network.networkPassphrase } : undefined,
-      expectedIdentity: network ? { family: "stellar", network: network.id, passphrase: network.networkPassphrase } : undefined,
-      validate: (value) => Boolean(value && typeof value === "object" && "expiresAt" in value && "providerMeta" in value),
-    },
-  );
-
-  if (!result.ok || !result.value) {
-    throw new Error(result.error?.message ?? "Stellar Horizon path finding returned no quote.");
-  }
-
-  return result.value as QuoteResult;
-}
-
-/**
- * Check whether a Stellar quote is still fresh (within the 30 s TTL).
- */
-export function isStellarQuoteFresh(quote: QuoteResult): boolean {
-  const now = Date.now();
-  return new Date(quote.fetchedAt).getTime() + QUOTE_TTL_MS > now;
-}
-
-/**
- * Check whether a Stellar quote is still usable (within the 2 min stale window).
- */
-export function isStellarQuoteUsable(quote: QuoteResult): boolean {
-  const now = Date.now();
-  return new Date(quote.fetchedAt).getTime() + STALE_AFTER_MS > now;
-}
+/* … truncated 4986 chars — edit only what you need near the top … */
