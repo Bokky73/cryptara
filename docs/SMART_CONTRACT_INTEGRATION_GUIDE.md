@@ -55,3 +55,18 @@ Cryptara guarantees semantic parity across both EVM and Stellar:
 1. **Approval-Only Enforcement**: Neither contract suite permits custodial withdrawals or unauthorized agent execution.
 2. **Deterministic Hashing**: Audit logs on both VMs record cryptographic hashes of inputs and outputs for verifiable replay.
 3. **Emergency Pause**: Both architectures support time-scoped emergency pause mechanisms controlled by multi-sig governance.
+
+---
+
+## 4. Upgrades & Governance
+
+Both contract suites support governance-gated upgrades:
+
+- **EVM**: Upgrades are scheduled and executed through `CryptaraTimelock` (`backend/contracts/contracts/CryptaraTimelock.sol`), which enforces a time delay between proposal queuing and execution.
+- **Soroban**: Upgrades are proposed and approved via `GovernanceContract` (`soroban/contracts/governance/`) and applied through the contract's `upgrade` entrypoint after multi-signature approval.
+
+For the full pre-upgrade, timelock-execution, and post-upgrade verification procedure — including Timelock calldata encoding, Soroban WASM SHA-256 hash verification, dry-run simulation, and smoke checks — see:
+
+- [Smart Contract Upgrade Checklist](guides/SMART_CONTRACT_UPGRADE_CHECKLIST.md)
+
+When an upgrade changes frontend contract bindings or introduces new Web3 SDK dependencies, also review the [Performance Profiling Guide](guides/PERFORMANCE_PROFILING_GUIDE.md) to keep bundle budgets within `docs/performance/budgets.json`.
