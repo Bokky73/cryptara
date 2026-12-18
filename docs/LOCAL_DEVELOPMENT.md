@@ -51,3 +51,20 @@ cargo test --manifest-path soroban/Cargo.toml
 # Run EVM contract tests
 npm test --prefix backend/contracts
 ```
+
+---
+
+## 4. Local Multi-Wallet Testing (MetaMask + Freighter)
+
+To test real end-to-end wallet signing — EIP-712 signatures on `CryptaraPolicyV2` and SEP-10 / Soroban signing on `RiskRegistry` — you need browser wallets wired to local chain nodes:
+
+- **MetaMask** connected to a local Hardhat or Anvil node (EVM contracts deployed via `deploy.ts`)
+- **Freighter** connected to a local Stellar Quickstart / Standalone network (all 5 Soroban contracts deployed, accounts funded via Friendbot)
+
+This covers local RPC CORS configuration, funded test accounts, and verifying EIP-712 signing, Soroban Risk Registry publishing, and x402 local test payments end-to-end.
+
+See the full step-by-step cookbook in:
+
+- [`docs/guides/LOCAL_MULTI_WALLET_TESTING.md`](./guides/LOCAL_MULTI_WALLET_TESTING.md)
+
+That guide contains all CLI commands, port numbers, network passphrases, and script paths verified against `docker-compose.yml`, `hardhat.config.ts`, and `soroban/`.
