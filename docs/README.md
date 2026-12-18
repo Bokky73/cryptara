@@ -19,6 +19,8 @@ Welcome to the central documentation directory for Cryptara.
 - [STORAGE_LIFETIME_DIAGNOSTICS.md](STORAGE_LIFETIME_DIAGNOSTICS.md) — Soroban ledger TTL inspection, state archival, and CLI restoration.
 - [OPERATOR_DEPLOYMENT_PLAYBOOK.md](OPERATOR_DEPLOYMENT_PLAYBOOK.md) — Production deployment and hardening on Vercel, Supabase, and nodes.
 - [OPERATOR_PRIVACY_PROCEDURES.md](OPERATOR_PRIVACY_PROCEDURES.md) — Data retention, purge workflows, and operator privacy safeguards.
+- [runbooks/provider-outage-failover.md](runbooks/provider-outage-failover.md) — Provider outage and rate-limit failover: health signals, failover env vars, circuit breaker, degraded-mode checks.
+- [runbooks/x402-dispute-investigation.md](runbooks/x402-dispute-investigation.md) — Tracing x402 payment disputes from receipt to on-chain transfer, replay checks and remediation.
 - [LOCAL_DEVELOPMENT.md](LOCAL_DEVELOPMENT.md) — Multi-runtime local development setup for Node, Rust, and Hardhat.
 
 ---
