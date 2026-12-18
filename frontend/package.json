@@ -4,7 +4,6 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "prebuild": "npm --prefix ../packages/read-client run build",
     "build": "next build",
     "start": "next start",
     "deploy:check": "node ../scripts/check-deploy-readiness.mjs",
@@ -58,7 +57,8 @@
     "test:authority-history": "vitest run tests/features/authority-history",
     "test:watchlist-collections": "vitest run tests/features/watchlist-collections",
     "test:run-comparison": "vitest run tests/features/run-comparison",
-    "test:perf": "tsx --tsconfig tsconfig.json scripts/perf-budget-check.ts"
+    "test:perf": "tsx --tsconfig tsconfig.json scripts/perf-budget-check.ts",
+    "quality:gate": "npm run lint && node ../scripts/check-i18n-parity.mjs"
   },
   "dependencies": {
     "@coinbase/x402": "^2.1.0",
