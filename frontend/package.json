@@ -97,6 +97,7 @@
                                  "@emnapi/wasi-threads":  "2.3.0"
                              },
     "devDependencies":  {
+                            "@axe-core/playwright":  "^4.10.0",
                             "@playwright/test":  "^1.66.0",
                             "@tailwindcss/postcss":  "^4",
                             "@testing-library/dom":  "^10.4.2",
