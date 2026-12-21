@@ -9,6 +9,8 @@ Welcome to the central documentation directory for Cryptara.
 - [RISK_SCORING_METHODOLOGY.md](RISK_SCORING_METHODOLOGY.md) — Mathematical specification of buy risk weights, verdicts, confidence penalties, and replay verification.
 - [SMART_CONTRACT_INTEGRATION_GUIDE.md](SMART_CONTRACT_INTEGRATION_GUIDE.md) — 5 Soroban & 5 EVM contracts, architectures, and testing runbooks.
 - [PERFORMANCE_BUDGETS.md](PERFORMANCE_BUDGETS.md) — Web Vitals, API latency budgets, and nightly load test gates.
+- [guides/PERFORMANCE_PROFILING_GUIDE.md](guides/PERFORMANCE_PROFILING_GUIDE.md) — Profiling Next.js bundles, interpreting budget failures, and diagnosing LCP/CLS/INP regressions.
+- [guides/SMART_CONTRACT_UPGRADE_CHECKLIST.md](guides/SMART_CONTRACT_UPGRADE_CHECKLIST.md) — Pre-upgrade, timelock execution, and post-upgrade verification checklist for EVM and Soroban contracts.
 - [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) — Complete environment variable reference across all modules.
 
 ---
@@ -22,6 +24,7 @@ Welcome to the central documentation directory for Cryptara.
 - [runbooks/provider-outage-failover.md](runbooks/provider-outage-failover.md) — Provider outage and rate-limit failover: health signals, failover env vars, circuit breaker, degraded-mode checks.
 - [runbooks/x402-dispute-investigation.md](runbooks/x402-dispute-investigation.md) — Tracing x402 payment disputes from receipt to on-chain transfer, replay checks and remediation.
 - [LOCAL_DEVELOPMENT.md](LOCAL_DEVELOPMENT.md) — Multi-runtime local development setup for Node, Rust, and Hardhat.
+- [guides/LOCAL_MULTI_WALLET_TESTING.md](guides/LOCAL_MULTI_WALLET_TESTING.md) — Local Hardhat/Anvil + Stellar Quickstart wallet testing cookbook with MetaMask and Freighter.
 
 ---
 

@@ -48,3 +48,10 @@ Any regression exceeding 15% of the p95 baseline triggers a CI failure and alert
 | INP (Interaction to Next Paint) | ≤ 200 ms | ≤ 500 ms |
 | CLS (Cumulative Layout Shift) | ≤ 0.1 | ≤ 0.1 |
 | TTFB (Time to First Byte) | ≤ 800 ms | ≤ 1800 ms |
+
+> **Related guides:** When a Lighthouse run or budget check fails, follow the
+> [Performance Profiling Guide](./guides/PERFORMANCE_PROFILING_GUIDE.md) to run
+> bundle analysis, interpret `docs/performance/budgets.json`, and diagnose
+> LCP/CLS/INP regressions. For governance-gated contract changes that may
+> affect frontend payloads or RPC latency, see the
+> [Smart Contract Upgrade Checklist](./guides/SMART_CONTRACT_UPGRADE_CHECKLIST.md).
