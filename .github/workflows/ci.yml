@@ -55,6 +55,8 @@ jobs:
 
       - name: Install read-client dependencies
         run: npm ci --prefix packages/read-client
+      - name: Route coverage report is up to date
+        run: node scripts/check-openapi-coverage.mjs --check-report
 
       - name: Run quality gate
         run: npm run quality:gate
