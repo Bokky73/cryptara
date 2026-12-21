@@ -35,6 +35,7 @@ npm run deploy:check --prefix frontend
 1. **Connection Pooling**: Use Supavisor connection pooling (port 6543) for serverless functions.
 2. **Row-Level Security (RLS)**: Enforce RLS on all tables (`agent_runs`, `watchlist_scan_runs`, `alerts`).
 3. **Data Retention**: Run `scripts/retention-purge.mjs` on a daily schedule to purge unlinked data older than retention thresholds.
+4. **Backups, PITR and rollback**: Enable point-in-time recovery on the production database and run the quarterly drill in [runbooks/database-pitr-and-rollback-drill.md](runbooks/database-pitr-and-rollback-drill.md) (RTO 15 minutes, RPO ≤ 5 minutes with PITR).
 
 ---
 
