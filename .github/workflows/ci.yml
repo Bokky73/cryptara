@@ -89,6 +89,57 @@ jobs:
       - name: Bash syntax check
         run: bash -n scripts/build-evm.sh scripts/build-soroban.sh scripts/deploy-policy-evm.sh scripts/deploy-policy-soroban.sh soroban/scripts/deploy-testnet.sh
 
+  docker-build:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build production image (no push)
+        run: docker build --target runner -t cryptara:ci .
+
+  e2e-smoke:
+    name: Playwright E2E smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      APP_MODE: test
+      PORT: "3022"
+      NEXT_PUBLIC_APP_URL: http://localhost:3022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      - name: Run core user journeys
+        run: npx playwright test e2e/specs/core-user-journeys.spec.ts --project=chromium-desktop
+        working-directory: frontend
+
+      - name: Upload Playwright report and traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          if-no-files-found: ignore
+
   evm-contracts:
     name: EVM CryptaraVault
     runs-on: ubuntu-latest
@@ -117,7 +168,7 @@ jobs:
 
       - name: Dry-run EVM policy deployment
         run: |
-          bash scripts/deploy-policy-evm.sh --dry-run base-sepolia release-manifests/latest.json 2>&1 || true
+          bash scripts/deploy-policy-evm.sh --dry-run base-sepolia release-manifests/latest.json
         working-directory: ${{ github.workspace }}
         env:
           PRIVATE_KEY: "0x0000000000000000000000000000000000000000000000000000000000000001"
@@ -165,9 +216,24 @@ jobs:
       - name: Reproducible WASM build
         run: stellar contract build --manifest-path soroban/Cargo.toml
 
+      - name: WASM size budget
+        run: |
+          # Soroban's hard on-chain limit is 128 KiB per contract; fail before a deploy would.
+          max_kb="${MAX_WASM_KB:-128}"
+          shopt -s nullglob
+          wasms=(soroban/target/wasm32v1-none/release/*.wasm)
+          if [ "${#wasms[@]}" -eq 0 ]; then echo "::error::no WASM artifacts found"; exit 1; fi
+          fail=0
+          for f in "${wasms[@]}"; do
+            kb=$(( ($(stat -c%s "$f") + 1023) / 1024 ))
+            echo "$(basename "$f"): ${kb} KiB (budget ${max_kb} KiB)"
+            if [ "$kb" -gt "$max_kb" ]; then fail=1; fi
+          done
+          exit "$fail"
+
       - name: Dry-run Soroban policy deployment
         run: |
-          bash scripts/deploy-policy-soroban.sh --dry-run testnet release-manifests/latest.json 2>&1 || true
+          bash scripts/deploy-policy-soroban.sh --dry-run testnet release-manifests/latest.json
         env:
           SOROBAN_SECRET_KEY: "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
