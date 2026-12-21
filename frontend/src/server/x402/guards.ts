@@ -137,7 +137,6 @@ function parseAmount(value: string): number | undefined {
   return parsed;
 }
 
-import { canonicalizeJson } from "@/lib/snapshots/canonicalJson";
 
 /**
  * SHA-256 over a *recursively* canonicalized JSON serialization of the
