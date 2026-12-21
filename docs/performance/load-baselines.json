@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-18",
+  "note": "Thresholds are ceilings for an APP_MODE=test server on a GitHub-hosted runner. Tighten them from nightly results; do not loosen without a recorded reason.",
+  "profiles": {
+    "scan-token": { "method": "POST", "path": "/api/scan/token", "p50Ms": 400, "p95Ms": 1500, "p99Ms": 3000, "maxErrorRate": 0.01 },
+    "portfolio": { "method": "GET", "path": "/api/portfolio", "p50Ms": 300, "p95Ms": 1200, "p99Ms": 2500, "maxErrorRate": 0.01 },
+    "insights-network-congestion": { "method": "POST", "path": "/api/insights/network-congestion", "p50Ms": 300, "p95Ms": 1200, "p99Ms": 2500, "maxErrorRate": 0.01 },
+    "insights-rpc-consistency": { "method": "POST", "path": "/api/insights/rpc-consistency", "p50Ms": 300, "p95Ms": 1200, "p99Ms": 2500, "maxErrorRate": 0.01 }
+  },
+  "rateLimitBurst": { "path": "/api/scan/token", "limitPerMinute": 25, "burstRequests": 40, "expectStatus": 429, "expectHeader": "retry-after" }
+}

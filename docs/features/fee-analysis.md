@@ -139,7 +139,7 @@ npx playwright test e2e/specs/fee-analysis.spec.ts
 ```
 
 The focused suite runs on every pull request through
-`.github/workflows/feature-fee-analysis.yml`. Fixtures are plain
+`.github/workflows/feature-checks.yml`. Fixtures are plain
 `TransactionRecord` objects and a map from hash to what a receipt or metadata
 read would have returned — no chain, no database, no clock. The route tests
 mock storage and both chain sources, so wallet scoping is covered without

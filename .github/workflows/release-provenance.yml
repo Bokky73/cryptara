@@ -21,10 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -33,12 +33,12 @@ jobs:
             backend/contracts/package-lock.json
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@1.93.0
+        uses: dtolnay/rust-toolchain@492818064124c6a36bcda892f08399032715a965 # 1.93.0
         with:
           targets: wasm32v1-none
 
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: soroban -> target
           cache-targets: false
@@ -46,7 +46,7 @@ jobs:
 
       - name: Cache Stellar CLI
         id: cache-stellar-cli
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/stellar
           key: stellar-cli-${{ runner.os }}-${{ env.STELLAR_CLI_VERSION }}
@@ -148,7 +148,7 @@ jobs:
 
       # ── GitHub Artifact Attestation ───────────────────────────────────────
       - name: Attest EVM artifacts
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             backend/contracts/artifacts/contracts/CryptaraPolicy.sol/CryptaraPolicy.json
@@ -156,7 +156,7 @@ jobs:
             backend/contracts/artifacts/contracts/CryptaraAudit.sol/CryptaraAudit.json
 
       - name: Attest Soroban WASMs
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             soroban/target/wasm32v1-none/release/cryptara_policy.wasm
@@ -165,13 +165,13 @@ jobs:
             soroban/target/wasm32v1-none/release/cryptara_audit_registry.wasm
 
       - name: Attest provenance manifests
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: release-manifests/latest.json
 
       # ── Upload manifests as release artifacts ─────────────────────────────
       - name: Upload provenance manifests
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: contract-provenance-${{ github.ref_name }}
           path: release-manifests/

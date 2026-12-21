@@ -1,10 +1,45 @@
-const baseUrl = process.env.MONITOR_BASE_URL || process.env.SMOKE_BASE_URL;
+import { pathToFileURL } from "node:url";
 
+const RUNBOOK_URL = process.env.MONITOR_RUNBOOK_URL || "https://github.com/Bokky73/cryptara/blob/main/docs/RUNBOOKS.md";
+
+/** Posts a Slack/Discord-compatible JSON alert. Never throws: alerting must not mask the real failure. */
+export async function sendWebhookAlert({ webhookUrl, severity, message, baseUrl, fetchImpl = fetch }) {
+  if (!webhookUrl) return false;
+  const text = `[${severity.toUpperCase()}] Cryptara production monitor: ${message} (${baseUrl}) Runbook: ${RUNBOOK_URL}`;
+  try {
+    const res = await fetchImpl(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, content: text, severity, message, baseUrl, runbook: RUNBOOK_URL, timestamp: new Date().toISOString() }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function runMonitor({
+  baseUrl = process.env.MONITOR_BASE_URL || process.env.SMOKE_BASE_URL,
+  webhookUrl = process.env.MONITOR_WEBHOOK_URL,
+  fetchImpl = fetch,
+} = {}) {
+  try {
+    await checkHealth(baseUrl, fetchImpl);
+    return 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message);
+    await sendWebhookAlert({ webhookUrl, severity: /CRITICAL/.test(message) ? "critical" : "high", message, baseUrl, fetchImpl });
+    return 1;
+  }
+}
+
+async function checkHealth(baseUrl, fetchImpl) {
 if (!baseUrl) {
   throw new Error("monitor-production: set MONITOR_BASE_URL or SMOKE_BASE_URL to the deployed app URL");
 }
 
-const response = await fetch(`${baseUrl.replace(/\/$/, "")}/api/health`, {
+const response = await fetchImpl(`${baseUrl.replace(/\/$/, "")}/api/health`, {
   method: "GET",
   headers: { Accept: "application/json" },
 });
@@ -48,12 +83,14 @@ if (/https?:\/\/[^/@\s]+@|[?&](?:token|key|api_key|secret)=|\bG[A-Z2-7]{55}\b|\b
 }
 
 let criticalBurn = false;
+const criticalIds = [];
 if (body.slos) {
   for (const slo of body.slos) {
     if (slo.insufficientData) continue;
     if (slo.burnRateShort > 10 || slo.burnRateLong > 10) {
       console.error(`monitor-production: CRITICAL burn rate for ${slo.id}`);
       criticalBurn = true;
+      criticalIds.push(slo.id);
     } else if (slo.burnRateShort > 2 || slo.burnRateLong > 2) {
       console.warn(`monitor-production: WARNING burn rate for ${slo.id}`);
     }
@@ -61,7 +98,12 @@ if (body.slos) {
 }
 
 if (criticalBurn) {
-  process.exit(1);
+  throw new Error(`monitor-production: CRITICAL SLO burn rate for ${criticalIds.join(", ")}`);
 }
 
 console.log("monitor-production: ok");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exit(await runMonitor());
+}

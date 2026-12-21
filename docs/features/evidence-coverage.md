@@ -91,7 +91,7 @@ npx --prefix frontend playwright test e2e/specs/evidence-coverage.spec.ts
 npm run quality:gate
 ```
 
-CI runs the focused suite in `.github/workflows/feature-evidence-coverage.yml`.
+CI runs the focused suite in `.github/workflows/feature-checks.yml`.
 
 ## Fixture assumptions
 

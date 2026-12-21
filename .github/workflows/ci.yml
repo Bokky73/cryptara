@@ -142,6 +142,28 @@ jobs:
             frontend/test-results
           if-no-files-found: ignore
 
+
+  workflow-lint:
+    name: Workflow lint & SHA pin check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enforce 40-char commit SHA pins
+        run: |
+          unpinned=$(grep -rnE '^\s*(-\s*)?uses:\s' .github/workflows | grep -vE 'uses:\s+(\./|docker://)' | grep -vE 'uses:\s+[^@[:space:]]+@[0-9a-f]{40}(\s|$)' || true)
+          if [ -n "$unpinned" ]; then
+            echo "Unpinned actions found:"
+            echo "$unpinned"
+            exit 1
+          fi
+
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+
   evm-contracts:
     name: EVM CryptaraVault
     runs-on: ubuntu-latest
