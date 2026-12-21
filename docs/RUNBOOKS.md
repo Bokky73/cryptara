@@ -7,6 +7,11 @@ Each runbook follows a standard format: **Detection → Diagnosis → Containmen
 
 ---
 
+> **More runbooks:** [runbooks/provider-outage-failover.md](runbooks/provider-outage-failover.md)
+> (multi-chain provider outage and failover) and
+> [runbooks/x402-dispute-investigation.md](runbooks/x402-dispute-investigation.md)
+> (x402 payment disputes).
+
 ## RB-001: Quote / Simulation Provider Outage
 
 **Severity:** High  

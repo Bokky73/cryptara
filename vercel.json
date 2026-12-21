@@ -1,6 +1,13 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "installCommand": "npm install && npm install --prefix frontend",
+  "installCommand": "npm ci && npm ci --prefix frontend",
   "buildCommand": "npm run deploy:check && npm run build --prefix frontend",
-  "outputDirectory": "frontend/.next"
+  "outputDirectory": "frontend/.next",
+  "crons": [
+    { "path": "/api/cron/reconcile-transactions", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/deliver-alerts", "schedule": "*/2 * * * *" },
+    { "path": "/api/cron/index-soroban-events", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/poll-discovery", "schedule": "*/15 * * * *" }
+  ]
 }
