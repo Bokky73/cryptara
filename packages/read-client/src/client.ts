@@ -41,7 +41,7 @@ export function createReadClient(options: ClientOptions) {
   };
 }
 export type ReadClient = ReturnType<typeof createReadClient>;
-export type { ClientOptions, ReadOptions, StellarNetwork } from "./types.js";
+export type { ClientOptions, ReadOptions, StellarNetwork, RequestMeta, ResponseMeta, RetryMeta, ErrorMeta, TransportHooks, CachedResponse, EtagStore } from "./types.js";
 export { ReadClientError, CompatibilityError, httpError, parseErrorEnvelope } from "./errors.js";
 export type { RecoveryAction, ErrorEnvelope } from "./errors.js";
 export type { Health } from "./health.js";
