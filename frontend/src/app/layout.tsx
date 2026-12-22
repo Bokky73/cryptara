@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Script from "next/script";
 import "@rainbow-me/rainbowkit/styles.css";
 import "./globals.css";
@@ -38,11 +39,12 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const { locale, timeZone } = await requestLocale();
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
 
   return (
     <html lang={locale} className="h-full antialiased" suppressHydrationWarning>
       <head>
-        <Script id="theme-bootstrap" strategy="beforeInteractive">
+        <Script id="theme-bootstrap" strategy="beforeInteractive" nonce={nonce}>
           {themeBootstrapScript}
         </Script>
       </head>

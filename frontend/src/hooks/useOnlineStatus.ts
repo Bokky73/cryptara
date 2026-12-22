@@ -5,7 +5,9 @@ import { useEffect, useState } from "react";
 const REFRESH_KEY = "cryptara:offline-refresh-required";
 
 function getInitialOnlineState() {
-  if (typeof navigator === "undefined") return true;
+  // Node 24 exposes a global `navigator` without `onLine` during SSR.
+  // Treat that as online so the server and browser render the same tree.
+  if (typeof navigator === "undefined" || typeof navigator.onLine !== "boolean") return true;
   return navigator.onLine;
 }
 

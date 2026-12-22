@@ -448,6 +448,16 @@ export function RecoveryClient({ initialWallet }: { initialWallet?: string }) {
         </div>
       </section>
 
+      {!state.wallet ? (
+        <section
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl border border-sky-400/25 bg-sky-500/5 p-4 text-sm text-sky-100/80"
+        >
+          {t("recoveryConnectPrompt")}
+        </section>
+      ) : null}
+
       {incidentActive || degraded ? (
         <section className="grid gap-3 sm:grid-cols-2">
           {incidentActive ? (
