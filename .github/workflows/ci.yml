@@ -628,6 +628,9 @@ jobs:
       - name: Typecheck and build
         run: npm run build --prefix packages/read-client
 
+      - name: Check package exports
+        run: npm run check:pkg --prefix packages/read-client
+
       - name: Test read-client
         run: npm test --prefix packages/read-client
 
