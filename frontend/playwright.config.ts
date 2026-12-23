@@ -5,7 +5,8 @@ const baseURL = process.env.NEXT_PUBLIC_APP_URL || `http://localhost:${port}`;
 const isCI = !!process.env.CI;
 
 export default defineConfig({
-  testDir: "./e2e",
+  // Run the legacy specs under e2e/ and the issue specs under tests/e2e/.
+  testDir: ".",
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,
   forbidOnly: isCI,
@@ -24,13 +25,13 @@ export default defineConfig({
   projects: [
     {
       name: "setup",
-      testMatch: /specs\/_seed\.setup\.spec\.ts/,
+      testMatch: /\/e2e\/specs\/_seed\.setup\.spec\.ts$/,
     },
     {
       name: "chromium-desktop",
       dependencies: ["setup"],
-      testMatch: /specs\/.*\.spec\.ts/,
-      testIgnore: /specs\/_seed\.setup\.spec\.ts/,
+      testMatch: /(\/e2e\/specs\/|\/tests\/e2e\/(?!core-user-journeys\.spec\.ts)).*\.spec\.ts$/,
+      testIgnore: /\/e2e\/specs\/_seed\.setup\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 1280, height: 832 },
@@ -39,15 +40,15 @@ export default defineConfig({
     {
       name: "chromium-mobile",
       dependencies: ["setup"],
-      testMatch: /specs\/.*\.spec\.ts/,
-      testIgnore: /specs\/_seed\.setup\.spec\.ts/,
+      testMatch: /(\/e2e\/specs\/|\/tests\/e2e\/(?!core-user-journeys\.spec\.ts)).*\.spec\.ts$/,
+      testIgnore: /\/e2e\/specs\/_seed\.setup\.spec\.ts$/,
       use: {
         ...devices["Pixel 5"],
       },
     },
     {
       name: "legacy-desktop",
-      testMatch: /^(?!specs\/).*\.spec\.ts$/,
+      testMatch: /(?<!\/tests)\/e2e\/[^/]+\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 1280, height: 832 },
@@ -59,11 +60,12 @@ export default defineConfig({
         command: "npm run build && npm run start",
         port,
         timeout: 240_000,
-        reuseExistingServer: false,
+        reuseExistingServer: !isCI,
         env: {
           NODE_ENV: "test",
           APP_MODE: "test",
           NEXT_PUBLIC_APP_MODE: "test",
+          NEXT_PUBLIC_E2E_MODE: "true",
           NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: "cryptara-demo",
           NEXT_PUBLIC_APP_URL: baseURL,
           NEXT_PUBLIC_STELLAR_NETWORK: "stellar-testnet",
@@ -73,11 +75,12 @@ export default defineConfig({
         command: "npm run dev",
         port,
         timeout: 120_000,
-        reuseExistingServer: false,
+        reuseExistingServer: !isCI,
         env: {
           NODE_ENV: "test",
           APP_MODE: "test",
           NEXT_PUBLIC_APP_MODE: "test",
+          NEXT_PUBLIC_E2E_MODE: "true",
           NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: "cryptara-demo",
           NEXT_PUBLIC_APP_URL: baseURL,
           NEXT_PUBLIC_STELLAR_NETWORK: "stellar-testnet",
