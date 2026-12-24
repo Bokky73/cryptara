@@ -16,6 +16,10 @@ export interface ClientOptions extends ReadOptions {
   /** Maximum duration of a single attempt in milliseconds. Default: 15000. */
   timeoutMs?: number;
 }
+export interface IterateOptions extends ReadOptions {
+  /** Maximum pages fetched before the iterator stops. Default: 100. */
+  maxPages?: number;
+}
 export type Query = Record<string, string | number | undefined>;
 export type WalletQuery = { walletAddress: string };
 export type StellarNetwork = "stellar-testnet" | "stellar-mainnet";

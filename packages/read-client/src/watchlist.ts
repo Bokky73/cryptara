@@ -1,6 +1,7 @@
 import { array, number, oneOf, optional, record, shape, text } from "./validation.js";
 import type { Transport } from "./transport.js";
-import type { ReadOptions, WalletQuery } from "./types.js";
+import type { IterateOptions, ReadOptions, WalletQuery } from "./types.js";
+import { resolveMaxPages } from "./history.js";
 
 const classification = ["watch", "risky", "scam", "early_opportunity"] as const;
 const scanStatus = ["completed", "partial", "failed", "stale"] as const;
@@ -33,10 +34,50 @@ export const watchlistScanRunSchema = shape({
 });
 export type WatchlistScanRun = ReturnType<typeof watchlistScanRunSchema>;
 
+export type WatchlistQuery = Partial<WalletQuery> & { cursor?: string; limit?: number };
+
+/**
+ * Iterates over all watchlist pages with cursor pagination.
+ *
+ * Stops on the last page, an empty or malformed cursor, a repeated cursor,
+ * cancellation, or the maxPages safety cap.
+ *
+ * @param get Transport function.
+ * @param query Query parameters including optional starting cursor and limit.
+ * @param options Cancellation signal and maxPages cap.
+ * @returns Async generator yielding watchlist entries.
+ */
+export async function* iterateWatchlist(
+  get: Transport,
+  query: WatchlistQuery = {},
+  options: IterateOptions = {},
+): AsyncGenerator<WatchlistEntry> {
+  const { maxPages, signal, ...readOptions } = options;
+  const pageLimit = resolveMaxPages(maxPages);
+  let cursor = typeof query.cursor === "string" && query.cursor.length > 0 ? query.cursor : undefined;
+  const seen = new Set<string>();
+  if (cursor) seen.add(cursor);
+  for (let page = 0; page < pageLimit; page++) {
+    signal?.throwIfAborted();
+    const response = await get("/api/watchlist", { ...query, cursor }, watchlistSchema, { ...readOptions, signal });
+    for (const entry of response.entries) {
+      signal?.throwIfAborted();
+      yield entry;
+    }
+    const next = response.nextCursor;
+    if (typeof next !== "string" || next.length === 0 || seen.has(next)) return;
+    seen.add(next);
+    cursor = next;
+  }
+}
+
 /**
  * Creates the watchlist resource client.
  *
  * @param get Transport function.
  * @returns Object exposing watchlist query methods.
  */
-export const watchlistClient = (get: Transport) => ({ list: (query: Partial<WalletQuery> = {}, options?: ReadOptions) => get("/api/watchlist", query, watchlistSchema, options) });
+export const watchlistClient = (get: Transport) => ({
+  list: (query: WatchlistQuery = {}, options?: ReadOptions) => get("/api/watchlist", query, watchlistSchema, options),
+  iterateWatchlist: (query: WatchlistQuery = {}, options?: IterateOptions) => iterateWatchlist(get, query, options),
+});

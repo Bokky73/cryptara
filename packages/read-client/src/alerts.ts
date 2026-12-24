@@ -1,7 +1,8 @@
 import { array, boolean, nullable, number, oneOf, optional, record, shape, text } from "./validation.js";
 import type { Transport } from "./transport.js";
-import type { ReadOptions, WalletQuery } from "./types.js";
+import type { IterateOptions, ReadOptions, WalletQuery } from "./types.js";
 import { ReadClientError } from "./errors.js";
+import { resolveMaxPages } from "./history.js";
 
 /* Discovery alerts (public read surface). */
 export const alertsSchema = shape({ alerts: array(shape({ id: text, walletAddress: text, kind: text, title: text, detail: text,
@@ -68,6 +69,46 @@ export const deliveryAuditSchema = array(shape({
 }));
 export type DeliveryAuditRow = ReturnType<typeof deliveryAuditSchema>[number];
 
+export type AlertHistoryQuery = Partial<WalletQuery> & { status?: AlertStatus; limit?: number; cursor?: string };
+
+/**
+ * Iterates over all alert history pages with cursor pagination.
+ *
+ * Stops on the last page, an empty or malformed cursor, a repeated cursor,
+ * cancellation, or the maxPages safety cap.
+ *
+ * @param get Transport function.
+ * @param query Query parameters including optional status, limit and starting cursor.
+ * @param options Cancellation signal and maxPages cap.
+ * @returns Async generator yielding alert records.
+ */
+export async function* iterateAlerts(
+  get: Transport,
+  query: AlertHistoryQuery = {},
+  options: IterateOptions = {},
+): AsyncGenerator<AlertRecord> {
+  const { maxPages, signal, ...readOptions } = options;
+  const pageLimit = resolveMaxPages(maxPages);
+  if (query.limit !== undefined && (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 500)) {
+    throw new ReadClientError("configuration", "Alert history limit must be an integer from 1 to 500.");
+  }
+  let cursor = typeof query.cursor === "string" && query.cursor.length > 0 ? query.cursor : undefined;
+  const seen = new Set<string>();
+  if (cursor) seen.add(cursor);
+  for (let page = 0; page < pageLimit; page++) {
+    signal?.throwIfAborted();
+    const response = await get("/api/alerts/alerts", { ...query, cursor }, alertHistorySchema, { ...readOptions, signal });
+    for (const alert of response.alerts) {
+      signal?.throwIfAborted();
+      yield alert;
+    }
+    const next = response.nextCursor;
+    if (typeof next !== "string" || next.length === 0 || seen.has(next)) return;
+    seen.add(next);
+    cursor = next;
+  }
+}
+
 /**
  * Creates the alerts resource client.
  *
@@ -76,12 +117,13 @@ export type DeliveryAuditRow = ReturnType<typeof deliveryAuditSchema>[number];
  */
 export const alertsClient = (get: Transport) => ({
   list: (query: WalletQuery, options?: ReadOptions) => get("/api/alerts", query, alertsSchema, options),
-  history: (query: Partial<WalletQuery> & { status?: AlertStatus; limit?: number } = {}, options?: ReadOptions) => {
+  history: (query: AlertHistoryQuery = {}, options?: ReadOptions) => {
     if (query.limit !== undefined && (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 500)) {
       throw new ReadClientError("configuration", "Alert history limit must be an integer from 1 to 500.");
     }
     return get("/api/alerts/alerts", query, alertHistorySchema, options);
   },
+  iterateAlerts: (query: AlertHistoryQuery = {}, options?: IterateOptions) => iterateAlerts(get, query, options),
   deliveries: (query: { alertId?: string } = {}, options?: ReadOptions) =>
     get("/api/alerts/deliveries", query, deliveryAuditSchema, options),
 });
