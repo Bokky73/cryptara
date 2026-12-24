@@ -51,21 +51,18 @@ export interface ClientOptions extends ReadOptions {
   retries?: number;
   /** Maximum delay we are willing to wait; longer Retry-After fails without retrying early. */
   maxRetryDelayMs?: number;
-<<<<<<< HEAD
   /** Maximum duration of a single attempt in milliseconds. Default: 15000. */
   timeoutMs?: number;
-}
-export interface IterateOptions extends ReadOptions {
-  /** Maximum pages fetched before the iterator stops. Default: 100. */
-  maxPages?: number;
-=======
   /** Optional lifecycle hooks for logging, metrics and tracing. */
   hooks?: TransportHooks;
   /** Optional custom ETag store. Defaults to an in-memory LRU cache. */
   etagStore?: EtagStore;
   /** Maximum entries in the default in-memory ETag cache. Default: 100. */
   etagCacheSize?: number;
->>>>>>> origin/pr-365
+}
+export interface IterateOptions extends ReadOptions {
+  /** Maximum pages fetched before the iterator stops. Default: 100. */
+  maxPages?: number;
 }
 export type Query = Record<string, string | number | undefined>;
 export type WalletQuery = { walletAddress: string };
