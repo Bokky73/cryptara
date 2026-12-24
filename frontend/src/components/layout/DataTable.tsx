@@ -1,5 +1,7 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { LiveRegion } from '../a11y/LiveRegion';
+
+export type SortDirection = 'ascending' | 'descending';
 
 export interface DataTableColumn<T> {
   key: string;
@@ -14,6 +16,10 @@ export interface DataTableColumn<T> {
   truncate?: boolean;
   /** Hide this column in the mobile card stack. */
   hideOnMobile?: boolean;
+  /** Allow the user to sort by this column. */
+  sortable?: boolean;
+  /** Value used to sort rows for this column. Falls back to the accessor. */
+  sortValue?: (row: T) => string | number;
   className?: string;
 }
 
@@ -27,6 +33,8 @@ export interface DataTableProps<T> {
   mode?: 'responsive' | 'table';
   emptyMessage?: React.ReactNode;
   onRowClick?: (row: T, index: number) => void;
+  /** Rows shown per page. Defaults to 10. */
+  pageSize?: number;
 }
 
 const MOBILE_BREAKPOINT = 640;
@@ -98,6 +106,13 @@ function renderCell<T>(col: DataTableColumn<T>, row: T, index: number): React.Re
   return raw;
 }
 
+function sortableValue<T>(col: DataTableColumn<T>, row: T): string | number {
+  if (col.sortValue) return col.sortValue(row);
+  const raw = col.accessor ? col.accessor(row) : null;
+  if (typeof raw === 'number' || typeof raw === 'string') return raw;
+  return '';
+}
+
 export function DataTable<T>({
   columns,
   rows,
@@ -106,18 +121,58 @@ export function DataTable<T>({
   mode = 'responsive',
   emptyMessage = 'No data',
   onRowClick,
+  pageSize = 10,
 }: DataTableProps<T>) {
   const isMobile = useIsMobile();
   const stacked = mode === 'responsive' && isMobile;
+  const [sort, setSort] = useState<{ key: string; direction: SortDirection } | null>(null);
+  const [page, setPage] = useState(1);
+
+  const sortedRows = useMemo(() => {
+    if (!sort) return rows;
+    const column = columns.find((col) => col.key === sort.key);
+    if (!column) return rows;
+    const factor = sort.direction === 'ascending' ? 1 : -1;
+    return rows
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => {
+        const left = sortableValue(column, a.row);
+        const right = sortableValue(column, b.row);
+        if (typeof left === 'number' && typeof right === 'number') {
+          return (left - right) * factor || a.index - b.index;
+        }
+        return String(left).localeCompare(String(right)) * factor || a.index - b.index;
+      })
+      .map((entry) => entry.row);
+  }, [columns, rows, sort]);
+
+  const safePageSize = Math.max(1, pageSize);
+  const pageCount = Math.max(1, Math.ceil(sortedRows.length / safePageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pagedRows = useMemo(() => {
+    const start = (currentPage - 1) * safePageSize;
+    return sortedRows.slice(start, start + safePageSize);
+  }, [currentPage, safePageSize, sortedRows]);
 
   if (rows.length === 0) {
     return <div className="py-6 text-center text-sm text-slate-500">{emptyMessage}</div>;
   }
 
+  const toggleSort = (key: string) => {
+    setPage(1);
+    setSort((previous) => {
+      if (!previous || previous.key !== key) return { key, direction: 'ascending' };
+      return {
+        key,
+        direction: previous.direction === 'ascending' ? 'descending' : 'ascending',
+      };
+    });
+  };
+
   if (stacked) {
     return (
       <ul className="flex flex-col gap-3" aria-label={ariaLabel}>
-        {rows.map((row, index) => (
+        {sortedRows.map((row, index) => (
           <li
             key={rowKey(row, index)}
             className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm"
@@ -148,48 +203,92 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="relative w-full overflow-x-auto">
-      <table className="w-full border-collapse text-sm" aria-label={ariaLabel}>
-        <thead>
-          <tr className="border-b border-slate-200 text-left text-slate-500">
-            {columns.map((col) => (
-              <th
-                key={col.key}
-                scope="col"
-                className={[
-                  'whitespace-nowrap px-3 py-2 font-medium',
-                  col.numeric ? 'text-right tabular-nums' : '',
-                  col.className ?? '',
-                ].join(' ')}
-              >
-                {col.header}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr
-              key={rowKey(row, index)}
-              className="border-b border-slate-100 last:border-0"
-              onClick={onRowClick ? () => onRowClick(row, index) : undefined}
-            >
-              {columns.map((col) => (
-                <td
-                  key={col.key}
-                  className={[
-                    'px-3 py-2',
-                    col.numeric ? 'text-right tabular-nums' : '',
-                    col.className ?? '',
-                  ].join(' ')}
-                >
-                  {renderCell(col, row, index)}
-                </td>
-              ))}
+    <div className="relative w-full space-y-3">
+      <div className="w-full overflow-x-auto">
+        <table className="w-full border-collapse text-sm" aria-label={ariaLabel}>
+          <thead>
+            <tr className="border-b border-slate-200 text-left text-slate-500">
+              {columns.map((col) => {
+                const active = sort?.key === col.key;
+                return (
+                  <th
+                    key={col.key}
+                    scope="col"
+                    aria-sort={col.sortable ? (active ? sort.direction : 'none') : undefined}
+                    className={[
+                      'whitespace-nowrap px-3 py-2 font-medium',
+                      col.numeric ? 'text-right tabular-nums' : '',
+                      col.className ?? '',
+                    ].join(' ')}
+                  >
+                    {col.sortable ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleSort(col.key)}
+                        className="inline-flex items-center gap-1 font-medium hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                      >
+                        {col.header}
+                        <span aria-hidden="true">
+                          {active ? (sort.direction === 'ascending' ? '\u2191' : '\u2193') : '\u2195'}
+                        </span>
+                      </button>
+                    ) : (
+                      col.header
+                    )}
+                  </th>
+                );
+              })}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {pagedRows.map((row, index) => (
+              <tr
+                key={rowKey(row, index)}
+                className="border-b border-slate-100 last:border-0"
+                onClick={onRowClick ? () => onRowClick(row, index) : undefined}
+              >
+                {columns.map((col) => (
+                  <td
+                    key={col.key}
+                    className={[
+                      'px-3 py-2',
+                      col.numeric ? 'text-right tabular-nums' : '',
+                      col.className ?? '',
+                    ].join(' ')}
+                  >
+                    {renderCell(col, row, index)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {pageCount > 1 ? (
+        <nav className="flex items-center justify-between gap-3 text-xs text-slate-500" aria-label="Pagination">
+          <span>
+            Page {currentPage} of {pageCount}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              className="rounded border border-slate-200 px-3 py-1 disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage(currentPage + 1)}
+              disabled={currentPage >= pageCount}
+              className="rounded border border-slate-200 px-3 py-1 disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </nav>
+      ) : null}
     </div>
   );
 }
