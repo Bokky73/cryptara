@@ -333,6 +333,7 @@ const translations = [
   ["erasureRequestFailed", "Erasure request failed.", "Silme isteği başarısız oldu."],
   ["recoveryApiUnreachable", "Recovery API unreachable.", "Kurtarma API'sine ulaşılamıyor."],
   ["recoveryApiDegraded", "Recovery API degraded", "Kurtarma API'si bozuldu"],
+  ["recoveryConnectPrompt", "Connect a wallet to inspect and prepare recovery actions. No wallet is connected yet; recovery controls stay disabled until an address is entered.", "Kurtarma işlemlerini incelemek ve hazırlamak için bir cüzdan bağlayın. Henüz cüzdan bağlı değil; bir adres girilene kadar kurtarma kontrolleri devre dışı kalır."],
   ["recoveryDegradedDetail", "{error}. Pause/revoke controls remain reachable. The server denied live incident-mode toggle or RPC freshness updates.", "{error}. Durdurma/iptal kontrolleri erişilebilir kalır. Sunucu canlı olay modu anahtarını veya RPC tazelik güncellemelerini reddetti."],
   ["rulesVersion", "Rules version", "Kurallar sürümü"],
   ["staleRecords", "Stale records", "Bayat kayıtlar"],

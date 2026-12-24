@@ -5,7 +5,7 @@ const baseURL = process.env.NEXT_PUBLIC_APP_URL || `http://localhost:${port}`;
 const isCI = !!process.env.CI;
 
 export default defineConfig({
-  testDir: "./e2e",
+  testDir: ".",
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,
   forbidOnly: isCI,
@@ -24,13 +24,13 @@ export default defineConfig({
   projects: [
     {
       name: "setup",
-      testMatch: /specs\/_seed\.setup\.spec\.ts/,
+      testMatch: /\/e2e\/specs\/_seed\.setup\.spec\.ts$/,
     },
     {
       name: "chromium-desktop",
       dependencies: ["setup"],
-      testMatch: /specs\/.*\.spec\.ts/,
-      testIgnore: /specs\/_seed\.setup\.spec\.ts/,
+      testMatch: /\/e2e\/specs\/.*\.spec\.ts$/,
+      testIgnore: /\/e2e\/specs\/_seed\.setup\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 1280, height: 832 },
@@ -39,15 +39,15 @@ export default defineConfig({
     {
       name: "chromium-mobile",
       dependencies: ["setup"],
-      testMatch: /specs\/.*\.spec\.ts/,
-      testIgnore: /specs\/_seed\.setup\.spec\.ts/,
+      testMatch: /\/e2e\/specs\/.*\.spec\.ts$/,
+      testIgnore: /\/e2e\/specs\/_seed\.setup\.spec\.ts$/,
       use: {
         ...devices["Pixel 5"],
       },
     },
     {
       name: "legacy-desktop",
-      testMatch: /^(?!specs\/).*\.spec\.ts$/,
+      testMatch: /^(?!.*\/e2e\/specs\/)(?!.*\/tests\/e2e\/core-user-journeys\.spec\.ts$).*\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 1280, height: 832 },

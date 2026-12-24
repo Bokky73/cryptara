@@ -13,6 +13,7 @@ const connectSrc = [
   "https://mainnet.optimism.io",
   "https://polygon-rpc.com",
   "https://rpc.sepolia.org",
+  "https://api.web3modal.org",
   "wss://soroban-testnet.stellar.org",
   "wss://horizon-testnet.stellar.org",
   "wss://horizon.stellar.org",
