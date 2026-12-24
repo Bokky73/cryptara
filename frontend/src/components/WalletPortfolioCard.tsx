@@ -212,3 +212,90 @@ export function WalletPortfolioCard({
           return (
             <div
               key={`${holding.chainId ?? holding.chainName ?? "unknown"}:${holding.tokenAddress}`}
+              className="flex min-h-[5.25rem] items-center justify-between gap-4 rounded-[24px] bg-white/[.065] px-4 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-4">
+                <div className="relative h-14 w-14 shrink-0">
+                  {tokenLogoUrl ? (
+                    <div
+                      className={`relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-full text-xl font-bold ${logo.className}`}
+                      aria-label={`${holding.symbol} logo`}
+                    >
+                      <span>{logo.label}</span>
+                      <span
+                        className="absolute inset-0 rounded-full bg-white/10 bg-contain bg-center bg-no-repeat"
+                        style={{ backgroundImage: `url(${tokenLogoUrl})` }}
+                      />
+                    </div>
+                  ) : (
+                    <div className={`flex h-14 w-14 items-center justify-center rounded-full text-xl font-bold ${logo.className}`}>
+                      {logo.label}
+                    </div>
+                  )}
+                  <div
+                    className={`absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center overflow-hidden rounded-full border-2 border-[#222] text-[10px] font-bold ${chainLogo.className}`}
+                    aria-label={`${holding.chainName ?? "Network"} logo`}
+                  >
+                    <span>{chainLogo.label}</span>
+                    {chainLogoUrl ? (
+                      <span
+                        className="absolute inset-0 rounded-full bg-contain bg-center bg-no-repeat"
+                        style={{ backgroundImage: `url(${chainLogoUrl})` }}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="truncate text-lg font-semibold">{holding.symbol}</div>
+                    {holding.isVerified ? <BadgeCheck className="h-5 w-5 shrink-0 fill-[#4f8cff] text-[#4f8cff]" /> : null}
+                  </div>
+                  <div className="mt-1 truncate text-sm text-white/48">
+                    {formatTokenBalance(holding.balance)} {holding.symbol}
+                  </div>
+                  {holding.chainName ? (
+                    <div className="mt-1 text-xs text-white/32">
+                      {holding.chainName}
+                      {holding.issuer
+                        ? ` · issuer ${shortAddress(holding.issuer)}`
+                        : holding.contractId
+                          ? ` · issuer unavailable · contract ${shortAddress(holding.contractId)}`
+                          : " · native issuer"}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                {holding.priceStatus === "unavailable" ? (
+                  <div className="text-sm font-medium text-amber-200">Price unavailable</div>
+                ) : (
+                  <div className="text-lg font-semibold">
+                    {formatUsd(holding.valueUsd, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                )}
+                {holding.stellarRisk?.authorized === false ? (
+                  <div className="mt-1 text-xs text-red-300">Unauthorized trustline</div>
+                ) : null}
+                {holding.stellarRisk?.clawbackEnabled ? (
+                  <div className="mt-1 text-xs text-amber-200">Clawback enabled</div>
+                ) : null}
+                {holding.stellarRisk?.dataStatus === "partial" ? (
+                  <div className="mt-1 text-xs text-amber-200">Issuer risk data partial</div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <PortfolioStressPanel portfolio={portfolio} />
+      <p className="mt-4 text-xs text-muted">
+        <Link
+          href={`/insights/exposure-map?wallet=${encodeURIComponent(portfolio.walletAddress)}`}
+          className="underline underline-offset-2 hover:text-[var(--color-fg)]"
+        >
+          Map shared issuer and protocol exposure
+        </Link>
+      </p>
+    </section>
+  );
+}
