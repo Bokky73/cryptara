@@ -2,6 +2,8 @@ export interface ReadOptions {
   signal?: AbortSignal;
   headers?: HeadersInit;
   credentials?: RequestCredentials;
+  /** Per-attempt timeout in milliseconds. Defaults to the client timeoutMs (15000). */
+  timeoutMs?: number;
 }
 export interface ClientOptions extends ReadOptions {
   /** Origin or deployment prefix, without /api, a query, fragment, or userinfo. */
@@ -11,6 +13,8 @@ export interface ClientOptions extends ReadOptions {
   retries?: number;
   /** Maximum delay we are willing to wait; longer Retry-After fails without retrying early. */
   maxRetryDelayMs?: number;
+  /** Maximum duration of a single attempt in milliseconds. Default: 15000. */
+  timeoutMs?: number;
 }
 export type Query = Record<string, string | number | undefined>;
 export type WalletQuery = { walletAddress: string };

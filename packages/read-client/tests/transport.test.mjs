@@ -51,3 +51,63 @@ test('invalid configuration and path traversal fail before fetch',()=>{
   const c=make({fetch:async()=>{throw Error('unexpected request')}});
   assert.throws(()=>c.snapshots.get('../health'),ReadClientError);assert.throws(()=>c.history.transactions({limit:NaN}),ReadClientError);
 });
+test('hung requests abort at timeoutMs and retry timeouts',async()=>{
+  const hang=(_url,init)=>new Promise((_resolve,reject)=>{
+    init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true});
+  });
+  let count=0;
+  const timedOut=make({timeoutMs:20,retries:0,fetch:hang});
+  const start=Date.now();
+  await assert.rejects(timedOut.health.get(),e=>e instanceof ReadClientError&&e.kind==='transport'&&e.message.includes('timed out'));
+  assert(Date.now()-start>=15);
+  const recovering=make({timeoutMs:20,retries:2,fetch:async(url,init)=>{
+    count++;
+    if(count<3)return hang(url,init);
+    return Response.json(health);
+  }});
+  assert.deepEqual(await recovering.health.get(),health);
+  assert.equal(count,3);
+  assert.throws(()=>make({timeoutMs:0}),ReadClientError);
+  assert.throws(()=>make({timeoutMs:-5}),ReadClientError);
+});
+test('transient network errors retry with jittered backoff then succeed',async()=>{
+  let count=0;
+  const c=make({retries:2,fetch:async()=>{
+    count++;
+    if(count<3)throw new TypeError('fetch failed');
+    return Response.json(health);
+  }});
+  assert.deepEqual(await c.health.get(),health);
+  assert.equal(count,3);
+  count=0;
+  const exhausted=make({retries:2,fetch:async()=>{count++;throw new TypeError('fetch failed')}});
+  await assert.rejects(exhausted.health.get(),e=>e instanceof ReadClientError&&e.kind==='transport');
+  assert.equal(count,3);
+  assert.throws(()=>make({timeoutMs:Number.NaN}),ReadClientError);
+});
+test('caller cancellation stops network retries immediately',async()=>{
+  let count=0;const ac=new AbortController();
+  const c=make({retries:3,fetch:async()=>{
+    count++;
+    if(count===1)setTimeout(()=>ac.abort(),10);
+    throw new TypeError('fetch failed');
+  }});
+  await assert.rejects(c.health.get({signal:ac.signal}),e=>e.name==='AbortError');
+  assert.equal(count,1);
+});
+test('Retry-After delta-seconds and HTTP-date forms override jittered backoff',async()=>{
+  for(const header of ['0.02',new Date(Date.now()+20).toUTCString()]){
+    let count=0;
+    const c=make({retries:2,fetch:async()=>++count===1
+      ?Response.json({}, {status:503,headers:{'Retry-After':header}})
+      :Response.json(health)});
+    await c.health.get();
+    assert.equal(count,2);
+  }
+  let count=0;
+  const c=make({retries:2,fetch:async()=>++count===1
+    ?Response.json({}, {status:503,headers:{'Retry-After':'not-a-date'}})
+    :Response.json(health)});
+  await c.health.get();
+  assert.equal(count,2);
+});
