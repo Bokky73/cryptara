@@ -224,9 +224,8 @@ const SAMPLE_TOKENS = [
   { labelKey: "sampleRiskyMeme", chain: "base", query: "MEME", tag: "High Risk" },
 ] as const satisfies readonly { labelKey: MessageKey; chain: string; query: string; tag: string }[];
 
-export function TokenScanClient({ initialQuery = "MEME" }: { initialQuery?: string }) {
-  const { t, format } = useI18n();
 export function TokenScanClient({ initialQuery = "MEME", initialChain, autoRun = false }: { initialQuery?: string; initialChain?: string; autoRun?: boolean }) {
+  const { t, format } = useI18n();
   const queryErrorId = useId();
   const inputHelpId = useId();
   const paymentModalTitleId = useId();
@@ -238,10 +237,10 @@ export function TokenScanClient({ initialQuery = "MEME", initialChain, autoRun =
   const [showOnboarding, setShowOnboarding] = useState(true);
   const [query, setQuery] = useState(initialQuery || "MEME");
   const [chain, setChain] = useState(() => {
+    if (chains.some((item) => item.value === initialChain && !item.disabled)) return initialChain!;
     const initialInput = parseTokenQuery(query);
     return initialInput.ok && initialInput.suggestedChain ? initialInput.suggestedChain : "base";
   });
-  const [chain, setChain] = useState(() => chains.some((item) => item.value === initialChain && !item.disabled) ? initialChain! : "base");
   const [walletAddress, setWalletAddress] = useState("");
   const [scan, setScan] = useState<TokenScanResult | null>(null);
   const [isScanning, setIsScanning] = useState(false);
@@ -682,6 +681,7 @@ export function TokenScanClient({ initialQuery = "MEME", initialChain, autoRun =
           <div className="mt-5 grid gap-3 lg:grid-cols-[9rem_1fr_auto_auto]">
             <select
               value={chain}
+              aria-label={t("chainLabel")}
               onChange={(event) => setChain(event.target.value)}
               className="h-12 rounded-full input-surface h-12 rounded-full border px-4 text-sm outline-none transition"
             >
@@ -1215,5 +1215,4 @@ export function TokenScanClient({ initialQuery = "MEME", initialChain, autoRun =
       ) : null}
     </div>
   );
-}
 }

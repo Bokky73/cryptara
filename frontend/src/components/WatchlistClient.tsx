@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { CheckSquare, Square, RotateCw, Trash2, Download, Layers, TrendingUp, TrendingDown, Minus, AlertTriangle, GitCompare } from "lucide-react";
+import { RotateCw, Trash2, Download, Layers, TrendingUp, TrendingDown, Minus, AlertTriangle, GitCompare } from "lucide-react";
 import {
   apiRequest,
   listWatchlist,
@@ -356,7 +356,6 @@ export function WatchlistManager({
     .map((id) => currentItems.find((item) => item.entry.id === id))
     .filter((item): item is WatchlistRowItem => Boolean(item))
     .map((item) => toComparisonToken(item.entry));
-=======
 
   /** Re-read the watchlist through the shared typed contract after a mutation. */
   async function refreshEntries() {
@@ -576,33 +575,27 @@ export function WatchlistManager({
             return (
               <div
                 key={entry.id}
-                tabIndex={0}
-                role="checkbox"
-                aria-checked={isSelected}
-                onKeyDown={(e) => {
-                  if (e.key === " ") {
-                    e.preventDefault();
-                    toggleSelect(entry.id);
-                  }
-                }}
-                onClick={() => toggleSelect(entry.id)}
-                className={`relative cursor-pointer rounded-xl border p-4 transition ${
+                className={`relative rounded-xl border p-4 transition ${
                   isSelected
                     ? "border-[#d9a441] bg-[#d9a441]/10"
-                    : "border-slate-800 bg-slate-950/60 hover:border-slate-600"
+                    : "border-slate-800 bg-slate-950/60"
                 }`}
               >
                 {/* Top bar with selection check and chain */}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    {isSelected ? (
-                      <CheckSquare className="h-4 w-4 text-[#d9a441]" />
-                    ) : (
-                      <Square className="h-4 w-4 text-white/30" />
-                    )}
-                    <span className="font-semibold text-white">
-                      {entry.symbol || entry.tokenName || entry.contractAddress?.slice(0, 8) || "Asset"}
-                    </span>
+                    <label className="inline-flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${entry.symbol || entry.tokenName || entry.contractAddress || "asset"}`}
+                        checked={isSelected}
+                        onChange={() => toggleSelect(entry.id)}
+                        className="h-4 w-4 accent-[#d9a441]"
+                      />
+                      <span className="font-semibold text-white">
+                        {entry.symbol || entry.tokenName || entry.contractAddress?.slice(0, 8) || "Asset"}
+                      </span>
+                    </label>
                   </div>
                   <span className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] uppercase text-white/60">
                     {entry.chain}
@@ -655,8 +648,8 @@ export function WatchlistManager({
                   )}
                 </div>
 
-                {/* Single item actions (stop propagation) */}
-                <div className="mt-3 flex items-center gap-2 border-t border-white/5 pt-2" onClick={(e) => e.stopPropagation()}>
+                {/* Single item actions */}
+                <div className="mt-3 flex items-center gap-2 border-t border-white/5 pt-2">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-white/70">
                     <input
                       type="checkbox"

@@ -152,7 +152,14 @@ export function OperationsSloPanel() {
                       </span>
                     </div>
 
-                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={remainingBudgetPercent} aria-valuemin={0} aria-valuemax={100}>
+                    <div
+                      className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10"
+                      role="progressbar"
+                      aria-label={t("errorBudgetRemaining", { value: format.number(Math.round(remainingBudgetPercent)) })}
+                      aria-valuenow={remainingBudgetPercent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
                       <div
                         className={`h-full transition-all duration-500 ${
                           remainingBudgetPercent < 20
